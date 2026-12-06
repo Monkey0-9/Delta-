@@ -71,7 +71,7 @@ class AlphaHypothesis:
         """Generate hypothesis ID"""
         import hashlib
         hypothesis_str = f"{self.name}_{self.alpha_type.value}_{self.timeframe.value}"
-        hash_obj = hashlib.md5(hypothesis.encode())
+        hash_obj = hashlib.md5(hypothesis_str.encode(), usedforsecurity=False)
         object.__setattr__(self, 'hypothesis_id', hash_obj.hexdigest()[:12])
 
 
@@ -231,7 +231,7 @@ class AlphaResearchEngine:
             robustness_score=robustness,
             sample_size=len(signal),
             start_date=start_date,
-            end_date=end_date,
+            end_date=end,
             recommendations=recommendations,
             passed_validation=passed_validation,
         )

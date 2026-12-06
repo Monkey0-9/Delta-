@@ -219,7 +219,8 @@ class OpenCodeTerminal:
             from prompt_toolkit.completion import FuzzyCompleter
             from prompt_toolkit.history import FileHistory
 
-            hist = os.path.join(os.path.expanduser("~"), ".delta", "input_history")
+            from core.paths import delta_path
+            hist = str(delta_path("input_history"))
             os.makedirs(os.path.dirname(hist), exist_ok=True)
             kb = self._build_keybindings()
 

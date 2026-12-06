@@ -408,8 +408,10 @@ pub fn macd(
 }
 
 // ---- C ABI exports (stable, no_mangle) ----
+/// # Safety
+/// Pointers `x`, `mean`, and `std` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_roll_mean_std(
+pub unsafe extern "C" fn delta_roll_mean_std(
     x: *const f64,
     n: usize,
     w: usize,
@@ -429,8 +431,10 @@ pub extern "C" fn delta_roll_mean_std(
     }
 }
 
+/// # Safety
+/// Pointers `px` and `out` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_rsi_wilder(px: *const f64, n: usize, w: usize, out: *mut f64) {
+pub unsafe extern "C" fn delta_rsi_wilder(px: *const f64, n: usize, w: usize, out: *mut f64) {
     if px.is_null() || out.is_null() || n == 0 {
         return;
     }
@@ -443,8 +447,10 @@ pub extern "C" fn delta_rsi_wilder(px: *const f64, n: usize, w: usize, out: *mut
     }
 }
 
+/// # Safety
+/// Pointers `x`, `y`, `rx`, and `ry` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_spearman_ic(
+pub unsafe extern "C" fn delta_spearman_ic(
     x: *const f64,
     y: *const f64,
     n: usize,
@@ -464,8 +470,10 @@ pub extern "C" fn delta_spearman_ic(
     }
 }
 
+/// # Safety
+/// `cov` must be valid for `n * n` elements and `w` for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_erc_sweep(cov: *const f64, n: usize, w: *mut f64) -> f64 {
+pub unsafe extern "C" fn delta_erc_sweep(cov: *const f64, n: usize, w: *mut f64) -> f64 {
     if cov.is_null() || w.is_null() || n == 0 {
         return 0.0;
     }
@@ -478,8 +486,10 @@ pub extern "C" fn delta_erc_sweep(cov: *const f64, n: usize, w: *mut f64) -> f64
     }
 }
 
+/// # Safety
+/// `w` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_simplex_cap(w: *mut f64, n: usize, max_weight: f64) -> i32 {
+pub unsafe extern "C" fn delta_simplex_cap(w: *mut f64, n: usize, max_weight: f64) -> i32 {
     if w.is_null() || n == 0 {
         return -1;
     }
@@ -490,8 +500,10 @@ pub extern "C" fn delta_simplex_cap(w: *mut f64, n: usize, max_weight: f64) -> i
     }
 }
 
+/// # Safety
+/// `out` must be valid for 6 `f64` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_black_scholes_greeks(
+pub unsafe extern "C" fn delta_black_scholes_greeks(
     spot: f64,
     strike: f64,
     expiry_years: f64,
@@ -511,8 +523,10 @@ pub extern "C" fn delta_black_scholes_greeks(
     }
 }
 
+/// # Safety
+/// `returns` must be valid for `n` elements and `out` for 2 elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_var_cvar(
+pub unsafe extern "C" fn delta_var_cvar(
     returns: *const f64,
     n: usize,
     alpha: f64,
@@ -530,8 +544,10 @@ pub extern "C" fn delta_var_cvar(
     }
 }
 
+/// # Safety
+/// `prices`, `volumes`, `out_vwap`, and `out_std` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_vwap_bands(
+pub unsafe extern "C" fn delta_vwap_bands(
     prices: *const f64,
     volumes: *const f64,
     n: usize,
@@ -551,8 +567,10 @@ pub extern "C" fn delta_vwap_bands(
     }
 }
 
+/// # Safety
+/// `prices`, `out_macd`, `out_sig`, and `out_hist` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_macd(
+pub unsafe extern "C" fn delta_macd(
     prices: *const f64,
     n: usize,
     fast_p: usize,
@@ -630,8 +648,10 @@ pub fn ncm_transition_entropy(probs: &[f64]) -> f64 {
     entropy
 }
 
+/// # Safety
+/// `query` must be valid for `dim`, `matrix` for `num_concepts * dim`, and `out_scores` for `num_concepts` elements.
 #[no_mangle]
-pub extern "C" fn delta_ncm_similarity(
+pub unsafe extern "C" fn delta_ncm_similarity(
     query: *const f32,
     matrix: *const f32,
     dim: usize,
@@ -652,8 +672,10 @@ pub extern "C" fn delta_ncm_similarity(
     }
 }
 
+/// # Safety
+/// `probs` must be valid for `n` elements when non-null.
 #[no_mangle]
-pub extern "C" fn delta_ncm_entropy(probs: *const f64, n: usize) -> f64 {
+pub unsafe extern "C" fn delta_ncm_entropy(probs: *const f64, n: usize) -> f64 {
     if probs.is_null() || n == 0 {
         return 0.0;
     }
@@ -727,13 +749,15 @@ mod tests {
     #[test]
     fn c_abi_null_inputs_are_safe() {
         let mut out = [0.0; 4];
-        delta_roll_mean_std(std::ptr::null(), 4, 2, out.as_mut_ptr(), out.as_mut_ptr());
-        assert_eq!(delta_spearman_ic(std::ptr::null(), std::ptr::null(), 0,
-                                     std::ptr::null_mut(), std::ptr::null_mut()), 0.0);
-        assert_eq!(delta_erc_sweep(std::ptr::null(), 0, std::ptr::null_mut()), 0.0);
-        assert_eq!(delta_simplex_cap(std::ptr::null_mut(), 0, 0.2), -1);
-        assert_eq!(delta_black_scholes_greeks(100.0, 100.0, 1.0, 0.2, 0.05, 1, std::ptr::null_mut()), 0);
-        assert_eq!(delta_var_cvar(std::ptr::null(), 0, 0.05, std::ptr::null_mut()), 0);
+        unsafe {
+            delta_roll_mean_std(std::ptr::null(), 4, 2, out.as_mut_ptr(), out.as_mut_ptr());
+            assert_eq!(delta_spearman_ic(std::ptr::null(), std::ptr::null(), 0,
+                                         std::ptr::null_mut(), std::ptr::null_mut()), 0.0);
+            assert_eq!(delta_erc_sweep(std::ptr::null(), 0, std::ptr::null_mut()), 0.0);
+            assert_eq!(delta_simplex_cap(std::ptr::null_mut(), 0, 0.2), -1);
+            assert_eq!(delta_black_scholes_greeks(100.0, 100.0, 1.0, 0.2, 0.05, 1, std::ptr::null_mut()), 0);
+            assert_eq!(delta_var_cvar(std::ptr::null(), 0, 0.05, std::ptr::null_mut()), 0);
+        }
     }
 
     #[test]

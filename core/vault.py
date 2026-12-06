@@ -90,7 +90,8 @@ class Vault:
     """AES-256-GCM encrypted credential vault"""
 
     def __init__(self, vault_path: Optional[Path] = None, password: Optional[str] = None):
-        self.vault_path = vault_path or Path.home() / ".delta" / "vault.bin"
+        from core.paths import delta_path
+        self.vault_path = vault_path or delta_path("vault.bin")
         self.salt_path = self.vault_path.with_suffix('.salt')
         self.version_path = self.vault_path.with_suffix('.version')
         self.password = password

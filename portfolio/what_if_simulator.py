@@ -6,7 +6,7 @@ Simulates trades, rebalancing, hedging, and compares alternatives.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from enum import Enum
 from decimal import Decimal
 
@@ -18,6 +18,13 @@ class ActionType(str, Enum):
     HEDGE = "hedge"
     ADD_CASH = "add_cash"
     WITHDRAW_CASH = "withdraw_cash"
+
+
+@dataclass
+class Action:
+    """A portfolio action descriptor for what-if comparisons."""
+    type: ActionType
+    params: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True, slots=True)
@@ -307,14 +314,6 @@ class WhatIfSimulator:
         alternatives: List[Tuple[str, Action]]
     ) -> ComparisonReport:
         """Compare multiple alternative actions."""
-        from typing import TYPE_CHECKING
-        if TYPE_CHECKING:
-            from dataclasses import dataclass
-            @dataclass
-            class Action:
-                type: ActionType
-                params: dict
-
         impacts: List[Tuple[str, PortfolioImpact]] = []
 
         for name, action in alternatives:

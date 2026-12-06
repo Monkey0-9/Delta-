@@ -143,10 +143,9 @@ class DeltaApp:
     def _restore_session(self) -> None:
         try:
             import json
-            from pathlib import Path
-            import os
+            from core.paths import delta_path
 
-            p = Path(os.path.expanduser("~")) / ".delta" / "session.json"
+            p = delta_path("session.json")
             if not p.exists():
                 return
             d = json.loads(p.read_text(encoding="utf-8"))
@@ -175,10 +174,9 @@ class DeltaApp:
     def _persist_session(self) -> None:
         try:
             import json
-            from pathlib import Path
-            import os
+            from core.paths import delta_path
 
-            p = Path(os.path.expanduser("~")) / ".delta" / "session.json"
+            p = delta_path("session.json")
             p.parent.mkdir(parents=True, exist_ok=True)
             cur: dict = {}
             try:

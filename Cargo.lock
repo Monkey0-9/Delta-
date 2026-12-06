@@ -326,6 +326,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "delta_book"
+version = "0.1.0"
+dependencies = [
+ "delta_types",
+ "serde",
+]
+
+[[package]]
+name = "delta_engine"
+version = "0.1.0"
+dependencies = [
+ "delta_book",
+ "delta_features",
+ "delta_types",
+ "serde",
+]
+
+[[package]]
+name = "delta_features"
+version = "0.1.0"
+dependencies = [
+ "delta_types",
+ "serde",
+]
+
+[[package]]
 name = "delta_native"
 version = "0.1.0"
 dependencies = [
@@ -333,6 +359,24 @@ dependencies = [
  "pyo3",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "delta_py"
+version = "0.1.0"
+dependencies = [
+ "delta_book",
+ "delta_engine",
+ "delta_features",
+ "delta_types",
+ "pyo3",
+]
+
+[[package]]
+name = "delta_types"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

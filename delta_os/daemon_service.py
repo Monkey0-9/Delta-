@@ -151,7 +151,18 @@ def stop_daemon() -> Dict[str, Any]:
                 break
         else:
             # Force kill if SIGTERM didn't terminate in 3s
-            os.kill(pid, signal.SIGKILL)
+            sigkill = getattr(signal, "SIGKILL", None)
+            if sigkill is not None:
+                os.kill(pid, sigkill)
+            elif sys.platform == "win32":
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                os.kill(pid, signal.SIGTERM)
     except OSError:
         pass
 

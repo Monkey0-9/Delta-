@@ -31,7 +31,8 @@ class VaultLocked(Exception):
 
 
 def default_path() -> Path:
-    return Path(os.path.expanduser("~")) / ".delta" / "vault.bin"
+    from core.paths import delta_path
+    return delta_path("vault.bin")
 
 
 def _machine_id() -> bytes:

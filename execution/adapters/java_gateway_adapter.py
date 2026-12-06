@@ -17,13 +17,15 @@ import time
 from pathlib import Path
 from typing import Any, Optional
 
+from core.paths import delta_path
+
 CONTRACT_MAJOR = "1"
 CONTRACT_VERSION = "1.0.0"
 SOCKET_TIMEOUT = 1.0
 JVM_FLAGS = ["-Xms64m", "-Xmx256m", "-XX:+UseParallelGC"]
 MAX_RESTARTS = 3
 FLAP_WINDOW_S = 5.0
-PIDFILE = Path.home() / ".delta" / "run" / "java_gateway.pid"
+PIDFILE = delta_path("run", "java_gateway.pid")
 
 HEALTHY = "HEALTHY"
 DEGRADED = "DEGRADED"
@@ -109,8 +111,9 @@ class JavaGatewayAdapter:
                "delta.execution.DeltaJavaGatewayServer", str(self.port)]
         self._proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
-            PIDFILE.parent.mkdir(parents=True, exist_ok=True)
-            PIDFILE.write_text(str(self._proc.pid))
+            pidfile = delta_path("run", "java_gateway.pid")
+            pidfile.parent.mkdir(parents=True, exist_ok=True)
+            pidfile.write_text(str(self._proc.pid))
         except Exception:
             pass
         deadline = time.time() + 20.0

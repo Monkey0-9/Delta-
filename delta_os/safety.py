@@ -67,9 +67,8 @@ def _caller_info() -> str:
 
 def _session_path():
     """Existing session file (shared with delta_os.repl persistence)."""
-    from pathlib import Path
-    import os
-    return Path(os.path.expanduser("~")) / ".delta" / "session.json"
+    from core.paths import delta_path
+    return delta_path("session.json")
 
 
 def atomic_write_json(path, payload: dict) -> None:

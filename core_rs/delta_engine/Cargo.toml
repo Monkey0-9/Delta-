@@ -1,0 +1,10 @@
+[package]
+name = "delta_engine"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+delta_types = { path = "../delta_types" }
+delta_book = { path = "../delta_book" }
+delta_features = { path = "../delta_features" }
+serde = { version = "1.0", features = ["derive"] }

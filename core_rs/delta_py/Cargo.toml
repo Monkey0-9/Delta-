@@ -1,0 +1,15 @@
+[package]
+name = "delta_py"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "delta_py"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+delta_types = { path = "../delta_types" }
+delta_book = { path = "../delta_book" }
+delta_features = { path = "../delta_features" }
+delta_engine = { path = "../delta_engine" }
+pyo3 = { version = "0.29", features = ["extension-module"] }

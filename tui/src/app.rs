@@ -108,7 +108,7 @@ impl App {
                     self.state.ui.context_dropdown_open = false;
                 }
 
-                if let Some(_) = crate::input::SlashCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos) {
+                if crate::input::SlashCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos).is_some() {
                     self.state.ui.slash_dropdown_open = true;
                     self.state.ui.slash_selected_idx = 0;
                 } else if c == ' ' {
@@ -129,11 +129,7 @@ impl App {
                     self.state.ui.context_dropdown_open = false;
                 }
 
-                if let Some(_) = crate::input::SlashCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos) {
-                    self.state.ui.slash_dropdown_open = true;
-                } else {
-                    self.state.ui.slash_dropdown_open = false;
-                }
+                self.state.ui.slash_dropdown_open = crate::input::SlashCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos).is_some();
             }
             Action::Delete => {
                 let pos = self.state.ui.cursor_pos;
@@ -177,32 +173,24 @@ impl App {
                 // Builtin command routing
                 if text.starts_with("/kill") {
                     self.state.ui.kill_prompt_open = true;
-                    return;
                 } else if text == "/desk" || text == "/home" {
                     self.state.nav.current_view = ViewId::Home;
-                    return;
                 } else if text.starts_with("/market") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 && !parts[1].starts_with('/') {
                         self.state.market.active_symbol = parts[1].to_uppercase();
                     }
                     self.state.nav.current_view = ViewId::Markets;
-                    return;
                 } else if text.starts_with("/port") {
                     self.state.nav.current_view = ViewId::Portfolio;
-                    return;
                 } else if text.starts_with("/risk") {
                     self.state.nav.current_view = ViewId::Risk;
-                    return;
                 } else if text.starts_with("/orders") {
                     self.state.nav.current_view = ViewId::Orders;
-                    return;
                 } else if text.starts_with("/exec") {
                     self.state.nav.current_view = ViewId::Execution;
-                    return;
                 } else if text == "/models" {
                     self.state.nav.current_view = ViewId::Models;
-                    return;
                 } else if text.starts_with("/model") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 && parts[1] != "list" && parts[1] != "info" && parts[1] != "switch" {
@@ -224,7 +212,6 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/effort") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 {
@@ -245,7 +232,6 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/thinking") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 {
@@ -263,7 +249,6 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/plan") {
                     self.state.nav.current_view = ViewId::Home;
                     if let Some(bridge) = &self.bridge {
@@ -273,10 +258,8 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text == "/agents" {
                     self.state.nav.current_view = ViewId::Agents;
-                    return;
                 } else if text.starts_with("/agent") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 {
@@ -288,7 +271,6 @@ impl App {
                     } else {
                         self.state.ui.agent_selector_open = true;
                     }
-                    return;
                 } else if text.starts_with("/broker") {
                     self.state.nav.current_view = ViewId::System;
                     self.state.add_log("INFO", "BROKER", "Inspecting DMA paper execution engine & broker connection");
@@ -298,7 +280,6 @@ impl App {
                             b.dispatch_command("/broker").await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/mcp") || text.starts_with("/tools") {
                     self.state.research.turns.push((
                         text.clone(),
@@ -312,7 +293,6 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/auth") {
                     self.state.research.turns.push((
                         text.clone(),
@@ -332,13 +312,10 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/system") {
                     self.state.nav.current_view = ViewId::System;
-                    return;
                 } else if text.starts_with("/logs") {
                     self.state.nav.current_view = ViewId::Logs;
-                    return;
                 } else if text.starts_with("/research") {
                     self.state.nav.current_view = ViewId::Research;
                     self.state.research.turns.push((
@@ -352,7 +329,6 @@ impl App {
                             b.dispatch_command(&cmd).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/session") || text.starts_with("/ws") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 {
@@ -361,16 +337,12 @@ impl App {
                     } else {
                         self.state.ui.session_selector_open = true;
                     }
-                    return;
                 } else if text == "/clear" || text == "/cls" {
                     self.state.research.turns.clear();
-                    return;
                 } else if text == "/help" || text == "/?" {
                     self.state.ui.help_open = true;
-                    return;
                 } else if text == "/exit" || text == "/quit" {
                     self.should_quit = true;
-                    return;
                 } else if text.starts_with("/order") || text.starts_with("/trade") || text.starts_with("/buy") || text.starts_with("/sell") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     let side = if text.starts_with("/sell") { "SELL" } else { "BUY" };
@@ -417,7 +389,6 @@ impl App {
                         is_live: self.state.ui.mode == "LIVE",
                         confirmed: false,
                     };
-                    return;
                 } else if text.starts_with("/quote") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     if parts.len() > 1 {
@@ -432,7 +403,6 @@ impl App {
                             });
                         }
                     }
-                    return;
                 } else if text.starts_with("/indicators") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     let sym = if parts.len() > 1 { parts[1].to_uppercase() } else { self.state.market.active_symbol.clone() };
@@ -448,7 +418,6 @@ impl App {
                             b.dispatch_command(&cmd_str).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/stats") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     let sym = if parts.len() > 1 { parts[1].to_uppercase() } else { self.state.market.active_symbol.clone() };
@@ -464,7 +433,6 @@ impl App {
                             b.dispatch_command(&cmd_str).await;
                         });
                     }
-                    return;
                 } else if text.starts_with("/reason") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
                     let sym = if parts.len() > 1 { parts[1].to_uppercase() } else { self.state.market.active_symbol.clone() };
@@ -480,7 +448,6 @@ impl App {
                             b.dispatch_command(&cmd_str).await;
                         });
                     }
-                    return;
                 } else if text.starts_with('/') {
                     // Other slash commands: dispatch to python bridge
                     if let Some(bridge) = &self.bridge {

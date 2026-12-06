@@ -25,7 +25,8 @@ jobs:
           java-version: "21"
       - uses: dtolnay/rust-toolchain@stable
       - run: pip install --retries 10 --default-timeout 120 --extra-index-url https://download.pytorch.org/whl/cpu torch
-      - run: pip install --retries 5 -e ".[dev]"
+      - run: pip install --retries 5 -e ".[dev]" maturin
+      - run: maturin develop --release -m core_rs/delta_py/Cargo.toml
       - run: mkdir -p execution/java_gateway/bin && javac -d execution/java_gateway/bin execution/java_gateway/src/delta/execution/*.java
       - run: |
           mkdir -p native/build
@@ -41,6 +42,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --manifest-path rust/Cargo.toml
       - run: cargo test --manifest-path tui/Cargo.toml
+      - run: cargo test -p delta_types -p delta_book -p delta_features -p delta_engine
+      - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo bench --manifest-path rust/Cargo.toml -- --test
   wheels:
     runs-on: ubuntu-latest

@@ -20,10 +20,11 @@ use crate::actions::ViewId;
 use crate::bridge::protocol::*;
 
 /// Execution mode with strict capability matrix and transition safety guards
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ExecutionMode {
     Research,
     Sim,
+    #[default]
     Paper,
     Copilot,
     Supervised,
@@ -47,16 +48,11 @@ impl ExecutionMode {
     }
 }
 
-impl Default for ExecutionMode {
-    fn default() -> Self {
-        Self::Paper
-    }
-}
-
 /// Reasoning effort level controlling inference compute & model depth
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum EffortLevel {
     Low,
+    #[default]
     Medium,
     High,
     XHigh,
@@ -75,24 +71,13 @@ impl EffortLevel {
     }
 }
 
-impl Default for EffortLevel {
-    fn default() -> Self {
-        Self::Medium
-    }
-}
-
 /// Thinking transparency display mode
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum ThinkingDisplay {
     Off,
+    #[default]
     Summary,
     Activity,
-}
-
-impl Default for ThinkingDisplay {
-    fn default() -> Self {
-        Self::Summary
-    }
 }
 
 /// Provenance and data quality status tag for every market/financial metric
@@ -374,21 +359,10 @@ impl Default for ModelState {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct AgentsState {
     pub agents: Vec<AgentInfo>,
     pub selected_agent_idx: usize,
-}
-
-impl Default for AgentsState {
-    fn default() -> Self {
-        // Agent list is populated by the Python bridge via apply_snapshot().
-        // Starting empty ensures no fake agent status is ever displayed.
-        Self {
-            agents: vec![],
-            selected_agent_idx: 0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]

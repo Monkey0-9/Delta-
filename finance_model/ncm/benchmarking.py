@@ -19,7 +19,7 @@ from __future__ import annotations
 import datetime
 import time
 import uuid
-from typing import Dict, List
+from typing import Any, Dict, List
 import numpy as np
 
 from finance_model.authority import AuthorityRefused

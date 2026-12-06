@@ -199,15 +199,15 @@ fn render_landing_state_a(frame: &mut Frame, area: Rect, state: &ApplicationStat
     let chip_spans = vec![
         Span::styled("❖ ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("Model: ", Style::default().fg(ThemeColors::TEXT_MUTED)),
-        Span::styled(format!("{active_model}"), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(active_model.to_string(), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled("    │    ", Style::default().fg(ThemeColors::BORDER_MUTED)),
         Span::styled("👤 ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("Agent: ", Style::default().fg(ThemeColors::TEXT_MUTED)),
-        Span::styled(format!("{active_agent}"), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(active_agent.to_string(), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled("    │    ", Style::default().fg(ThemeColors::BORDER_MUTED)),
         Span::styled("≡ ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("Session: ", Style::default().fg(ThemeColors::TEXT_MUTED)),
-        Span::styled(format!("{active_session}"), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(active_session.to_string(), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
     ];
     if let Some(chunk) = v_chunks.get(10) {
         if chunk.height > 0 {
@@ -427,15 +427,15 @@ fn render_conversation_state_b(frame: &mut Frame, area: Rect, state: &Applicatio
     let chip_spans = vec![
         Span::styled("❖ ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("Model: ", Style::default().fg(ThemeColors::TEXT_MUTED)),
-        Span::styled(format!("{active_model}"), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(active_model.to_string(), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled("    │    ", Style::default().fg(ThemeColors::BORDER_MUTED)),
         Span::styled("👤 ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("Agent: ", Style::default().fg(ThemeColors::TEXT_MUTED)),
-        Span::styled(format!("{active_agent}"), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(active_agent.to_string(), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
         Span::styled("    │    ", Style::default().fg(ThemeColors::BORDER_MUTED)),
         Span::styled("≡ ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("Session: ", Style::default().fg(ThemeColors::TEXT_MUTED)),
-        Span::styled(format!("{active_session}"), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(active_session.to_string(), Style::default().fg(ThemeColors::ACCENT).add_modifier(Modifier::BOLD)),
     ];
     frame.render_widget(Paragraph::new(Line::from(chip_spans)).alignment(Alignment::Center), v_chunks[3]);
 

@@ -289,7 +289,7 @@ class FeatureNeutralizer:
             if mask[i]:
                 result[symbol] = float(values_neutralized[i])
             else:
-                result[symbol] = feature_values[s]
+                result[symbol] = feature_values[symbol]
         
         return result
 

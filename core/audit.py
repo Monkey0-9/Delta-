@@ -131,7 +131,8 @@ class AuditLedger:
     """Append-only audit ledger with hash chain verification"""
     
     def __init__(self, audit_log_path: Optional[Path] = None):
-        self.audit_log_path = audit_log_path or Path.home() / ".delta" / "audit.log"
+        from core.paths import delta_path
+        self.audit_log_path = audit_log_path or delta_path("audit.log")
         self._entries: List[AuditEntry] = []
         self._last_hash: Optional[str] = None
         self._chain = AuditChain()

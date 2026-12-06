@@ -60,7 +60,7 @@ delta-terminal = "apps.cli.delta:main"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-pythonpath = ["."]
+pythonpath = [".", "python"]
 asyncio_mode = "auto"
 
 [tool.ruff]

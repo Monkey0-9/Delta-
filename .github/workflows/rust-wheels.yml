@@ -38,10 +38,12 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install maturin
 
-      - name: Rust tests
+      - name: Rust tests & clippy
         run: |
           cargo test --workspace
+          cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Build wheels
         run: |
           maturin build --release --manifest-path rust/Cargo.toml --features python -i python3.11
+          maturin build --release --manifest-path core_rs/delta_py/Cargo.toml -i python3.11

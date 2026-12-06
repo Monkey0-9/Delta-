@@ -460,7 +460,7 @@ impl CommandRegistry {
             .filter(|cmd| {
                 cmd.name.starts_with(&clean)
                     || cmd.aliases.iter().any(|a| a.starts_with(&clean))
-                    || cmd.id.starts_with(&clean.trim_start_matches('/'))
+                    || cmd.id.starts_with(clean.trim_start_matches('/'))
             })
             .collect()
     }

@@ -859,7 +859,8 @@ def _resolve_vault_passphrase(require_unlock: bool = False) -> str | None:
     token = os.environ.get("DELTA_UNLOCK_TOKEN")
     if token:
         return token
-    key_file = Path(os.path.expanduser("~")) / ".delta" / ".vault_key"
+    from core.paths import delta_path
+    key_file = delta_path(".vault_key")
     if key_file.exists():
         try:
             stored = key_file.read_text(encoding="utf-8").strip()
@@ -1045,7 +1046,8 @@ def session_cmd(
     act = action.lower()
 
     if act in ("show", "list"):
-        session_dir = Path.home() / ".delta" / "sessions"
+        from core.paths import delta_path
+        session_dir = delta_path("sessions")
         other_sessions = []
         if session_dir.exists():
             for p in sorted(session_dir.glob("*.json")):
@@ -1126,8 +1128,9 @@ def session_cmd(
         _save_session(term)
         typer.echo(f"✓ Imported session from {target}")
     elif act == "fork":
+        from core.paths import delta_path
         name = target or f"fork-{int(time.time())}"
-        session_dir = Path.home() / ".delta" / "sessions"
+        session_dir = delta_path("sessions")
         session_dir.mkdir(parents=True, exist_ok=True)
         fork_file = session_dir / f"{name}.json"
         fork_data = {
@@ -1145,11 +1148,12 @@ def session_cmd(
         _save_session(term)
         typer.echo(f"✓ Forked session into '{name}' (~/.delta/sessions/{name}.json). Active workspace switched.")
     elif act in ("switch", "resume"):
+        from core.paths import delta_path
         name = target
         if not name:
             typer.echo("Usage: delta session switch <name> or --file <name>", err=True)
             raise typer.Exit(code=1)
-        session_dir = Path.home() / ".delta" / "sessions"
+        session_dir = delta_path("sessions")
         target_file = session_dir / f"{name}.json"
         if not target_file.exists():
             target_file = Path(name)

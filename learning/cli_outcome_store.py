@@ -32,7 +32,8 @@ def default_ledger_path() -> Path:
     configured = os.environ.get("DELTA_LEARNING_LEDGER", "").strip()
     if configured:
         return Path(configured).expanduser()
-    return Path.home() / ".delta" / "learning" / "outcomes.sqlite3"
+    from core.paths import delta_path
+    return delta_path("learning", "outcomes.sqlite3")
 
 
 def _canonical(value: Any) -> str:

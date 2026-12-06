@@ -845,12 +845,20 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
                 "error": {"code": -32600, "message": "Payload Too Large: request body exceeds 2MB limit"},
             }
             body = json.dumps(err_resp).encode("utf-8")
+            self.close_connection = True
             self.send_response(413)
             self._send_cors_headers()
+            self.send_header("Connection", "close")
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             self.wfile.write(body)
+            self.wfile.flush()
+            try:
+                import socket as _sock
+                self.connection.shutdown(_sock.SHUT_WR)
+            except OSError:
+                pass
             return
 
         post_body = self.rfile.read(content_len) if content_len > 0 else b""
@@ -1158,7 +1166,19 @@ def stop_bridge_daemon() -> dict[str, Any]:
             except OSError:
                 break
         else:
-            os.kill(pid, signal.SIGKILL)
+            sigkill = getattr(signal, "SIGKILL", None)
+            if sigkill is not None:
+                os.kill(pid, sigkill)
+            elif sys.platform == "win32":
+                import subprocess
+                subprocess.run(
+                    ["taskkill", "/F", "/PID", str(pid)],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    check=False,
+                )
+            else:
+                os.kill(pid, signal.SIGTERM)
     except OSError:
         pass
     if pid_file.exists():
@@ -1183,7 +1203,13 @@ def run_network_server(
             ready_event.set()
         raise PermissionError(msg)
 
-    br = bridge if bridge is not None else DeltaBridge()
+    try:
+        br = bridge if bridge is not None else DeltaBridge()
+    except Exception as exc:
+        if ready_event is not None:
+            ready_event.set()
+        print(f"DELTA BRIDGE ERROR: Init failed: {exc}", file=sys.stderr)
+        raise
 
     class BoundHandler(_BridgeHTTPRequestHandler):
         pass

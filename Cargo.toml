@@ -2,5 +2,15 @@
 members = [
     "rust",
     "tui",
+    "core_rs/delta_types",
+    "core_rs/delta_book",
+    "core_rs/delta_features",
+    "core_rs/delta_engine",
+    "core_rs/delta_py",
 ]
 resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1

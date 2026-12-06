@@ -1468,6 +1468,22 @@ class Terminal:
         if self.safety.mode == "DEGRADED":
             raise SafetyError("Trade refused: DEGRADED mode. Orders blocked due to unverified or missing market equity.")
 
+        # Force override authentication check (default-deny unverified operators)
+        # Validate privileged --force authorization BEFORE any market-data I/O.
+        is_force_authenticated = False
+        if "force" in kw:
+            token_val = kw.get("unlock-token") or kw.get("token") or os.environ.get("DELTA_FORCE_TOKEN")
+            expected = os.environ.get("DELTA_UNLOCK_TOKEN", "")
+            from delta_os.safety import _tokens_match
+            if expected and token_val and _tokens_match(token_val, expected):
+                is_force_authenticated = True
+                self.safety.compliance.append("force_override", {
+                    "symbol": sym, "side": side, "qty": qty, "auth": "TOKEN_VERIFIED",
+                    "actor": "authenticated-risk-officer",
+                })
+            else:
+                raise SafetyError("Force override refused: unverified identity. Verified DELTA_UNLOCK_TOKEN required.")
+
         qf = self.data.quote(sym)
         self.safety.check_fresh(qf.provenance)  # stale/synth refused
         last = float(qf.frame["close"].iloc[-1])
@@ -1488,20 +1504,6 @@ class Terminal:
         slip = px * 0.0002
         bands = Q.vwap_bands(qf.frame).iloc[-1]
         loc = Q.vwap_location(last, bands)
-        # Force override authentication check (default-deny unverified operators)
-        is_force_authenticated = False
-        if "force" in kw:
-            token_val = kw.get("unlock-token") or kw.get("token") or os.environ.get("DELTA_FORCE_TOKEN")
-            expected = os.environ.get("DELTA_UNLOCK_TOKEN", "")
-            from delta_os.safety import _tokens_match
-            if expected and token_val and _tokens_match(token_val, expected):
-                is_force_authenticated = True
-                self.safety.compliance.append("force_override", {
-                    "symbol": sym, "side": side, "qty": qty, "auth": "TOKEN_VERIFIED",
-                    "actor": "authenticated-risk-officer",
-                })
-            else:
-                raise SafetyError("Force override refused: unverified identity. Verified DELTA_UNLOCK_TOKEN required.")
 
         t = OrderTicket(sym, side.upper(), otype, round(px, 2), qty,
                         stop_loss=float(kw["stop"]) if "stop" in kw else None,

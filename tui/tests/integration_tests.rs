@@ -299,7 +299,7 @@ fn test_quant_numeric_alignments() {
     assert_eq!(format_currency(850.25), "$850.25");
     assert_eq!(format_currency(-120_000.0), "-$120.00K");
 
-    assert_eq!(format_percent(3.1415), "+3.14%");
+    assert_eq!(format_percent(3.2515), "+3.25%");
     assert_eq!(format_percent(-0.5), "-0.50%");
 
     assert_eq!(format_bps(12.5), "+12.5 bps");

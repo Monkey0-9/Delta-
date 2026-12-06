@@ -19,6 +19,10 @@
 /docs/RELEASE_GATES.md         @Monkey0-9
 /SYSTEM_STATUS.yaml            @Monkey0-9
 
+# Rust Core & Layered Python Control Plane
+/core_rs/                      @Monkey0-9
+/python/delta/                 @Monkey0-9
+
 # CI/CD Workflows & Rulesets
 /.github/workflows/            @Monkey0-9
 /.github/CODEOWNERS            @Monkey0-9

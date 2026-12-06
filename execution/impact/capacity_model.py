@@ -446,7 +446,7 @@ class CapacityCrowdingPipeline:
                 'utilization_ratio': capacity_estimate.utilization_ratio,
             },
             'crowding_analysis': {
-                'level': s.crowding_level.value if crowding_signals else 'none',
+                'level': crowding_signals[0].crowding_level.value if crowding_signals else 'none',
                 'count': len([s for s in crowding_signals if s.crowding_level != CrowdingLevel.NONE]),
                 'recommended_action': crowding_signals[0].recommended_action if crowding_signals else 'Proceed normally',
             },

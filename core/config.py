@@ -9,6 +9,8 @@ from typing import Dict, Any, Optional, List
 from dataclasses import dataclass, field
 from enum import Enum
 
+from core.paths import delta_home as _delta_home, delta_path as _delta_path
+
 
 class ExecutionMode(Enum):
     MANUAL = "manual"
@@ -73,10 +75,10 @@ class Config:
     kill_switch_armed: bool = True
     
     # Paths
-    config_dir: Path = field(default_factory=lambda: Path.home() / ".delta")
-    vault_path: Path = field(default_factory=lambda: Path.home() / ".delta" / "vault.bin")
-    plugin_dir: Path = field(default_factory=lambda: Path.home() / ".delta" / "plugins")
-    audit_log_path: Path = field(default_factory=lambda: Path.home() / ".delta" / "audit.log")
+    config_dir: Path = field(default_factory=lambda: _delta_home())
+    vault_path: Path = field(default_factory=lambda: _delta_path("vault.bin"))
+    plugin_dir: Path = field(default_factory=lambda: _delta_path("plugins"))
+    audit_log_path: Path = field(default_factory=lambda: _delta_path("audit.log"))
     
     # Providers
     models: List[ModelConfig] = field(default_factory=list)
@@ -95,7 +97,7 @@ class Config:
     def load(cls, config_path: Optional[Path] = None) -> "Config":
         """Load configuration from YAML file"""
         if config_path is None:
-            config_path = Path.home() / ".delta" / "config.yaml"
+            config_path = _delta_path("config.yaml")
         
         if not config_path.exists():
             return cls()  # Return default config
