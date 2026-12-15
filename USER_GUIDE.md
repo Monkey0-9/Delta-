@@ -54,7 +54,7 @@ DELTA is built on a four-tier heterogeneous architecture designed for mechanical
 
 1. **Rust Terminal Layer (`tui/`)**: High-performance, zero-flicker terminal user interface built on Ratatui. Renders 11 dedicated views (agents/execution/home/logs/markets/models/orders/portfolio/research/risk/system) with hardware-synchronized cursor placement, sub-millisecond redraws, and interactive command bars. The Python rail registers 18 screens (16 canonical workspaces incl. `data`, `reconciliation`, `audit`).
 2. **Python Quantitative Engine (`core/`, `research/`, `delta_os/`)**: Orchestrates the 12-stage canonical institutional trading loop, walk-forward factor testing, portfolio allocation, and model-assisted research.
-3. **Rust Native Numerical Kernels (`rust/`, `native/`)**: High-speed computational kernels compiled to `delta_native.dll`. Measured up to 131x over standard NumPy loops on Wilder RSI (see `BENCHMARKS.md`).
+3. **Rust Native Kernels & Core Engine (`rust/`, `core_rs/`)**: High-speed C-ABI computational kernels compiled to `delta_native.dll` (measured up to 131x over standard NumPy loops on Wilder RSI; see [BENCHMARKS.md](BENCHMARKS.md)), alongside the modular `core_rs/` fixed-point order book, feature, and simulation engine crates (`delta_py`).
 4. **Java Execution Plane (`execution/java_gateway/`)**: Pure-JDK 25 lock-free execution engine with cache-line-padded ring buffers and integer price matching. In-memory ring lanes certified at 14.2M ops/s; TCP loopback measured 17,711 msgs/s p50 48µs on this box (see `docs/PERF_RUNTIME_VERDICT.md`). PAPER/SIM rails only.
 
 ---
@@ -409,11 +409,14 @@ $env:OMP_NUM_THREADS = "1"
 Verify that all system layers are functioning correctly:
 
 ```bash
-# 1. Run Rust TUI & native kernel test suite (25 tests: lib 15 + integration 10 — verified 2026-10-09, 25 passed, 0 failed)
-cargo test --manifest-path tui/Cargo.toml
+# 1. Run full Rust workspace test suite (TUI, delta_native, core_rs crates)
+cargo test --workspace
 
-# 2. Run the full Python suite — 2026-10-09: 1038 passed, 0 failed (session-bleed root cause fixed: stale model-label migration removed, TUI session isolated in tests/conftest.py)
+# 2. Run the full Python test suite
 python -m pytest tests/ -q
+
+# 3. Run Rust/Python parity, throughput benchmark, and adversarial red-team suites
+python -m pytest tests/parity/ tests/perf/ tests/red_team/ tests/unit_py/ -q
 
 # 3. Stage proofs (29 tests) + audit-gap closure (3 tests)
 python -m pytest tests/test_stage1_foundation.py tests/test_stage2_quantbrain.py tests/test_stage3_decision.py tests/test_stage4_validation.py tests/test_stage5_reality.py tests/test_audit_gaps.py -q

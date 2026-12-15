@@ -63,7 +63,7 @@ python benchmarks/comprehensive_bench.py
 | Spearman Rank IC (2,000 items) | Pandas Fallback | 1,012.1 µs | 1,235.5 µs | 1,601.2 µs | 1,031 op/s | 1.0x (Baseline) |
 | **ERC 1-Sweep** (10x10 Covariance) | **Rust (`cdylib`)** | **12.4 µs** | 13.6 µs | 21.2 µs | **95,140 op/s** | **1.4x vs NumPy BLAS**|
 | ERC 1-Sweep (10x10 Covariance) | NumPy BLAS (`@`)| 17.8 µs | 24.1 µs | 44.1 µs | 59,781 op/s | 1.0x (Baseline) |
-| **LOB Ask Sweep** (50,000 asks) | **C++ Fast Book**| **15.8 µs** | 16.4 µs | 26.7 µs | **69,189 op/s** | Native Execution |
+| **LOB Ask Sweep** (50,000 asks) | **C++ Fast Book** *(prior baseline; active LOB is now Rust `core_rs/delta_book` + Java)* | **15.8 µs** | 16.4 µs | 26.7 µs | **69,189 op/s** | Historical Native Baseline |
 
 ---
 

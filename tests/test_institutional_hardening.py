@@ -29,13 +29,15 @@ def _order(**kw):
     return Order(**base)
 
 
+_SNAP = dict(current_position=Decimal("0"), data_age_s=0.0, price_source="real")
+
+
 def test_gateway_blocks_when_kill_active():
     kill = KillSwitch()
     kill.activate(actor="ops")
     gw = OrderGateway(firewall=RiskFirewall(kill_switch=kill))
     d = gw.submit(_order(), ref_price=Decimal("100"), authorized=True,
-                  role="risk_officer",
-                  current_position=Decimal("0"))
+                  role="risk_officer", **_SNAP)
     assert not d.approved and "kill_switch_active" in d.reasons
     assert gw.audit_log and gw.audit_log[0]["verdict"] == "block"
 
@@ -44,13 +46,13 @@ def test_gateway_blocks_unauthorized_and_duplicates():
     gw = OrderGateway(firewall=RiskFirewall())
     o = _order()
     d1 = gw.submit(o, ref_price=Decimal("100"), authorized=False,
-                   role="risk_officer")
+                   role="risk_officer", **_SNAP)
     assert not d1.approved  # missing authorization -> fail closed
     d2 = gw.submit(o, ref_price=Decimal("100"), authorized=True,
-                   role="risk_officer")
+                   role="risk_officer", **_SNAP)
     assert d2.approved
     d3 = gw.submit(o, ref_price=Decimal("100"), authorized=True,
-                   role="risk_officer")
+                   role="risk_officer", **_SNAP)
     assert not d3.approved and "duplicate_idempotency_key" in d3.reasons
 
 
@@ -59,10 +61,19 @@ def test_gateway_broker_exception_fails_closed():
     gw = OrderGateway(firewall=RiskFirewall())
     def boom(order):
         raise ConnectionError("broker down")
-    d = gw.submit(_order(), ref_price=Decimal("100"), authorized=True,
-                  role="risk_officer", broker=boom)
-    assert not d.approved and "broker_submit_failed" in d.reasons
-    assert d.order.status == OrderStatus.FAILED  # never a RISK_APPROVED lie
+    o = _order()
+    d = gw.submit(o, ref_price=Decimal("100"), authorized=True,
+                  role="risk_officer", broker=boom, **_SNAP)
+    assert not d.approved and "broker_outcome_unknown" in d.reasons
+    assert d.order.status == OrderStatus.UNKNOWN  # ambiguous network failure -> reconcile
+    assert d.audit_entry.get("reconciliation_required") is True
+    # Retries with same idempotency_key are blocked until reconciled
+    d_retry = gw.submit(o, ref_price=Decimal("100"), authorized=True,
+                        role="risk_officer", broker=lambda x: {"ack": "ok"}, **_SNAP)
+    assert not d_retry.approved
+    assert "idempotency_reconciliation_required" in d_retry.reasons
+    resolved = gw.reconcile(o.idempotency_key, OrderStatus.ACKNOWLEDGED, broker_order_id="BRK-1")
+    assert resolved.status == OrderStatus.ACKNOWLEDGED
 
 
 def test_gateway_approved_reaches_submitted():
@@ -70,7 +81,7 @@ def test_gateway_approved_reaches_submitted():
     gw = OrderGateway(firewall=RiskFirewall())
     d = gw.submit(_order(), ref_price=Decimal("100"), authorized=True,
                   role="risk_officer",
-                  broker=lambda o: {"ack": "ok"})
+                  broker=lambda o: {"ack": "ok"}, **_SNAP)
     assert d.approved and d.order.status == OrderStatus.ACKNOWLEDGED
     assert d.submitted is True
     assert d.audit_entry["broker_ack"] == {"ack": "ok"}
@@ -81,6 +92,19 @@ def test_canonical_to_legacy_mapping_rejects_unsafe():
     kw = canonical_to_legacy_kwargs(_order(quantity=Decimal("10")), symbol="NVDA")
     assert kw == {"symbol": "NVDA", "side": "buy", "order_type": "market",
                   "quantity": 10, "time_in_force": "day"}
+    kw_limit = canonical_to_legacy_kwargs(
+        _order(quantity=Decimal("10"), order_type=OrderType.LIMIT, limit_price=Decimal("123.45")),
+        symbol="NVDA", tick_size=Decimal("0.01"),
+    )
+    assert kw_limit["price"] == "123.45" and isinstance(kw_limit["price"], str)
+    try:
+        canonical_to_legacy_kwargs(
+            _order(quantity=Decimal("10"), order_type=OrderType.LIMIT, limit_price=Decimal("123.451")),
+            symbol="NVDA", tick_size=Decimal("0.01"),
+        )
+        assert False, "off-tick price must raise"
+    except ValueError:
+        pass
     try:
         canonical_to_legacy_kwargs(_order(quantity=Decimal("10.5")), symbol="NVDA")
         assert False, "fractional shares must raise"

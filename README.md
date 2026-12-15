@@ -92,14 +92,14 @@ Rendered directly in the user's terminal window without external graphical or we
 ---
 
 ### 4. Portfolio Simplex Projection & Water-Filling Cap
-- **Exact Bounded Simplex Projection**: In [`research/real_loop/portfolio_risk.py`](file:///home/unknownuser/Delta-/research/real_loop/portfolio_risk.py), `_cap()` guarantees $\sum w_i = 1.0 \pm 10^{-6}$ and $\max(w_i) \le \text{cap}$ via iterative water-filling.
+- **Exact Bounded Simplex Projection**: In [`research/real_loop/portfolio_risk.py`](research/real_loop/portfolio_risk.py), `_cap()` guarantees $\sum w_i = 1.0 \pm 10^{-6}$ and $\max(w_i) \le \text{cap}$ via iterative water-filling.
 - **Mathematical Invariant Preservation**: Replaced flawed heuristic clipping, eliminating weight re-inflation bugs.
-- **Dynamic Feasibility**: Enforces $N \times \text{cap} \ge 1.0$ and scales bounds dynamically on small universes ($N < 4$) via `eff_max = max(max_weight, 1.0 / n)`.
+- **Hard Concentration Mandate**: Enforces $N \times \text{cap} \ge 1.0$ as a strict invariant (raising `ValueError` on infeasible universes unless `allow_cash_residual=True`, which caps assets at `max_weight` and allocates the remainder to `CASH`).
 
 ---
 
 ### 5. Durable SHA-256 Hash-Chained Outcome Ledger
-- **Tamper-Evident Storage**: [`learning/cli_outcome_store.py`](file:///home/unknownuser/Delta-/learning/cli_outcome_store.py) persists CLI executions, operator annotations, and failure attributions in SQLite WAL (`~/.delta/cli_outcomes.db`).
+- **Tamper-Evident Storage**: [`learning/cli_outcome_store.py`](learning/cli_outcome_store.py) persists CLI executions, operator annotations, and failure attributions in SQLite WAL (`~/.delta/cli_outcomes.db`, or `$DELTA_HOME/cli_outcomes.db`).
 - **Cryptographic Hash Chaining**: Every record computes an immutable SHA-256 digest referencing `prev_hash`. The `delta learning-status` command validates ledger integrity.
 
 ---
@@ -139,6 +139,31 @@ Rendered directly in the user's terminal window without external graphical or we
 
 ---
 
+## Repository Architecture
+
+```text
+Delta-/
+├── apps/cli/                  # Master OpenCode-unified CLI (delta, findelta, finagent)
+├── core/                      # Canonical 12-stage pipeline, domain contracts, OMS gateway, paths
+├── core_rs/                   # Rust workspace crates & PyO3 bindings (delta_py)
+│   ├── delta_types/           # Fixed-point Price/Qty/Money, Order, Fill, RiskLimits
+│   ├── delta_book/            # Deterministic L1/L2 OrderBook & streaming bar aggregators
+│   ├── delta_features/        # Native technical & quantitative feature kernels
+│   ├── delta_engine/          # Event loop, fill/slippage simulator, ledger & RiskGate
+│   └── delta_py/              # PyO3 0.29 extension module bridging core_rs to Python
+├── python/delta/              # Layered Rust-backed quant package (analytics, cli, execution, harness)
+├── rust/                      # C-ABI native numerical & NCM SIMD kernels (delta_native)
+├── tui/                       # High-performance Rust Ratatui 11-view trading terminal
+├── delta_os/                  # Quantitative runtime, JSON-RPC 2.0 bridge, REPL, OSINT, Sentinel
+├── data/                      # Market data router, exchange calendars & Point-in-Time (PIT) validation
+├── execution/                 # Cost engine, three-way reconciliation & Java Disruptor gateway
+├── research/                  # Alpha contracts, walk-forward validation & portfolio risk
+├── governance/                # Fail-closed kill switch & SHA-256 tamper-evident compliance log
+└── tests/                     # Unit, E2E, parity, performance, and red-team test suites
+```
+
+---
+
 ## Quickstart & CLI Usage
 
 ### 1. Installation & Environment Setup
@@ -147,9 +172,25 @@ Rendered directly in the user's terminal window without external graphical or we
 git clone https://github.com/Monkey0-9/Delta-.git
 cd Delta-
 
-# Provision virtual environment and dependencies
-./.venv/bin/pip install -r requirements.txt
+# Create and activate a virtual environment (Linux/macOS)
+python -m venv .venv
+source .venv/bin/activate
+
+# Or on Windows (PowerShell):
+# python -m venv .venv
+# .\.venv\Scripts\Activate.ps1
+
+# Install dependencies and editable package with dev/research/ml extras
+pip install -r requirements.txt
+pip install -e ".[dev,research]"
+
+# Optional: Build native Rust & C++20 acceleration kernels
+cargo build --release --manifest-path rust/Cargo.toml
+cmake -S cpp -B cpp/build && cmake --build cpp/build --config Release
 ```
+
+> [!TIP]
+> All runtime state, sessions, vaults, and SQLite ledgers default to `~/.delta/` and can be isolated to a custom directory by setting `DELTA_HOME`.
 
 ### 2. Launching Interfaces
 
@@ -157,6 +198,9 @@ cd Delta-
 ```bash
 # Headless quantitative prompt execution
 python -m apps.cli.main run "Analyze current SPY regime and macro backdrop" --thinking
+
+# Layered Rust-backed CLI entrypoint
+python -m delta.cli --help
 
 # Dedicated in-terminal candlestick, indicator, and depth chart
 python -m apps.cli.main chart NVDA --days 30 --timeframe 1D
@@ -220,30 +264,43 @@ python -m delta_os.bridge
 ## Testing & Institutional Verification Matrix
 
 ```bash
-# 1. Run complete Python institutional test suite (1,407 passed, 0 failures, 6 skipped)
-./.venv/bin/pytest -q
+# 1. Run complete Python institutional test suite
+python -m pytest -q
 
-# 2. Run Rust Ratatui TUI and native workspace test suite (54 passed, 0 failures)
+# 2. Run Rust TUI and core_rs/delta_native workspace test suite
 cargo test --workspace
 
-# 3. Run canonical 12-stage end-to-end acceptance test suite (53 passed, 0 failures)
-./.venv/bin/pytest tests/test_canonical_end_to_end.py -v
+# 3. Run canonical 12-stage end-to-end acceptance test suite
+python -m pytest tests/test_canonical_end_to_end.py -v
 
-# 4. Run Next-Concept Modeling (NCM) discrete ontology & SIMD kernel tests
-./.venv/bin/pytest tests/test_ncm_modeling.py -v
+# 4. Run Rust/Python parity, throughput benchmark, and adversarial red-team suites
+python -m pytest tests/parity/ tests/perf/ tests/red_team/ tests/unit_py/ -v
 
-# 5. Run OpenCode advanced parity, secret redaction, and CLI completion tests
-./.venv/bin/pytest tests/test_opencode_advanced_parity.py -v
+# 5. Run Next-Concept Modeling (NCM) discrete ontology & SIMD kernel tests
+python -m pytest tests/test_ncm_modeling.py -v
 
-# 6. Run portfolio risk simplex cap invariant tests
-./.venv/bin/pytest tests/test_portfolio_weight_cap.py -v
+# 6. Run OpenCode advanced parity, secret redaction, and CLI completion tests
+python -m pytest tests/test_opencode_advanced_parity.py -v
 
-# 7. Run canonical OMS order gateway tests
-./.venv/bin/pytest tests/test_canonical_trade_gateway.py -v
+# 7. Run portfolio risk simplex cap & canonical OMS order gateway tests
+python -m pytest tests/test_portfolio_weight_cap.py tests/test_canonical_trade_gateway.py -v
 
 # 8. Run durable outcome store and CLI truthfulness tests
-./.venv/bin/pytest tests/test_cli_learning_ledger.py tests/test_cli_truthfulness.py -v
+python -m pytest tests/test_cli_learning_ledger.py tests/test_cli_truthfulness.py -v
 ```
+
+---
+
+## Documentation Index
+
+| Document | Purpose |
+| :--- | :--- |
+| [USER_GUIDE.md](USER_GUIDE.md) | Operator & user guide (TUI navigation, slash commands, workflows, kill switch) |
+| [README_PERFORMANCE.md](README_PERFORMANCE.md) | Multi-language native architecture (`core_rs`, `delta_native`, Java execution plane) |
+| [BENCHMARKS.md](BENCHMARKS.md) | Empirical hardware latency & throughput measurements |
+| [AGENTS.md](AGENTS.md) | Developer & coding-agent architecture guide and invariants |
+| [STATUS.md](STATUS.md) | Authoritative release & verification ledger |
+| [ROADMAP.md](ROADMAP.md) | Program roadmap & completion status |
 
 ---
 

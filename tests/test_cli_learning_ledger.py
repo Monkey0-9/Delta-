@@ -66,3 +66,23 @@ def test_learning_ledger_detects_tampered_record(tmp_path):
     result = verify_ledger(path)
     assert result["valid"] is False
     assert result["first_bad_sequence"] == 1
+
+
+def test_learning_ledger_detects_truncation_and_chain_rewrite(tmp_path):
+    path = tmp_path / "outcomes.sqlite3"
+    append_outcome(_event("d-1"), path)
+    append_outcome(_event("d-2"), path)
+
+    ok = verify_ledger(path)
+    assert ok["valid"] is True
+    assert ok["checkpoint_verified"] is True
+
+    # Simulate attacker deleting all rows (truncation) -> caught by external checkpoint
+    conn = sqlite3.connect(path)
+    conn.execute("DELETE FROM cli_learning_outcomes WHERE sequence = 2")
+    conn.commit()
+    conn.close()
+
+    res = verify_ledger(path)
+    assert res["valid"] is False
+    assert res["reason"] == "truncated_or_rolled_back_ledger"

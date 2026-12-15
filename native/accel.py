@@ -362,12 +362,16 @@ def checksum_u64(v: np.ndarray) -> int:
 def exposure(q: np.ndarray, p: np.ndarray) -> int:
     q = np.ascontiguousarray(q, dtype=np.uint64)
     p = np.ascontiguousarray(p, dtype=np.uint64)
+    if len(q) != len(p):
+        raise ValueError(f"exposure length mismatch: len(q)={len(q)} != len(p)={len(p)}")
     if _c is not None:
         return int(_c.delta_exposure(q.ctypes.data, p.ctypes.data, len(q)))
     return int(np.sum(q * p, dtype=np.uint64))
 
 
 def match_orders(buy_qty: int, asks: np.ndarray) -> tuple[int, int]:
+    if int(buy_qty) < 0:
+        raise ValueError("buy_qty must be non-negative")
     a = np.ascontiguousarray(asks, dtype=np.uint64)
     f = np.zeros(1, dtype=np.uint64)
     r = np.zeros(1, dtype=np.uint64)
@@ -385,8 +389,12 @@ def match_orders(buy_qty: int, asks: np.ndarray) -> tuple[int, int]:
 
 
 def sweep_asks(buy_qty: int, prices: np.ndarray, qtys: np.ndarray):
+    if int(buy_qty) < 0:
+        raise ValueError("buy_qty must be non-negative")
     pr = np.ascontiguousarray(prices, dtype=np.float64)
     q = np.ascontiguousarray(qtys, dtype=np.uint64)
+    if len(pr) != len(q):
+        raise ValueError(f"sweep_asks length mismatch: len(prices)={len(pr)} != len(qtys)={len(q)}")
     f = np.zeros(1, dtype=np.uint64)
     notion = np.zeros(1, dtype=np.float64)
     touched = np.zeros(1, dtype=np.uint64)
@@ -447,10 +455,12 @@ def simplex_cap(w: np.ndarray, max_weight: float) -> np.ndarray:
     Uses exact iterative water-filling, eliminating weight re-inflation.
     Accelerated via native Rust kernel with Python/NumPy fallback.
     """
-    w_arr = np.clip(np.asarray(w, dtype=np.float64), 0.0, None).copy()
+    w_arr = np.asarray(w, dtype=np.float64).copy()
     n = len(w_arr)
     if n == 0:
         return w_arr
+    if not np.all(np.isfinite(w_arr)) or np.any(w_arr < 0.0):
+        raise ValueError("weights must be finite and non-negative")
     if n * max_weight < 1.0 - 1e-9:
         raise ValueError(
             f"Infeasible weight cap: {n} assets with max_weight={max_weight:.4f} "
@@ -676,10 +686,16 @@ def fast_ncm_similarity(query: np.ndarray, matrix: np.ndarray) -> np.ndarray:
     """
     q = np.ascontiguousarray(query, dtype=np.float32)
     m = np.ascontiguousarray(matrix, dtype=np.float32)
+    if q.ndim != 1:
+        raise ValueError(f"query must be 1D, got shape {q.shape}")
+    if m.ndim != 2:
+        raise ValueError(f"matrix must be 2D, got shape {m.shape}")
     dim = len(q)
     num_concepts = len(m)
     if dim == 0 or num_concepts == 0:
         return np.empty(0, dtype=np.float32)
+    if m.shape[1] != dim:
+        raise ValueError(f"matrix width {m.shape[1]} != query dim {dim}")
 
     if _rs is not None and hasattr(_rs, "delta_ncm_similarity"):
         out_scores = np.empty(num_concepts, dtype=np.float32)

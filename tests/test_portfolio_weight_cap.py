@@ -59,3 +59,20 @@ def test_cap_empty_and_zero_inputs():
     res_zeros = _cap(np.array([0.0, 0.0, 0.0, 0.0]), 0.5)
     assert np.allclose(res_zeros, 0.25)
     assert np.isclose(res_zeros.sum(), 1.0)
+
+
+def test_optimize_enforces_hard_max_weight_and_cash_residual():
+    import pandas as pd
+    from research.real_loop.portfolio_risk import optimize
+
+    cov = pd.DataFrame([[0.04, 0.01], [0.01, 0.04]], index=["AAPL", "MSFT"], columns=["AAPL", "MSFT"])
+    # 2 assets with max_weight=0.25 cannot sum to 1.0 -> must raise, never relax
+    with pytest.raises(ValueError, match="Infeasible weight cap"):
+        optimize({"AAPL": 0.5, "MSFT": 0.5}, cov, max_weight=0.25)
+
+    # With allow_cash_residual=True, weights stay <= max_weight and residual goes to CASH
+    tp = optimize({"AAPL": 0.5, "MSFT": 0.5}, cov, max_weight=0.25, allow_cash_residual=True)
+    assert tp.weights["AAPL"] <= 0.25 + 1e-6
+    assert tp.weights["MSFT"] <= 0.25 + 1e-6
+    assert np.isclose(tp.weights["CASH"], 0.5, atol=1e-4)
+    assert np.isclose(sum(tp.weights.values()), 1.0, atol=1e-4)

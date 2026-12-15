@@ -180,7 +180,8 @@ def _hrp_weights(cov: pd.DataFrame) -> np.ndarray:
 
 def optimize(weights_hint: dict[str, float], cov: pd.DataFrame,
              max_weight: float = 0.25, method: str = "risk_parity_true",
-             er: dict[str, float] | None = None) -> TargetPortfolio:
+             er: dict[str, float] | None = None,
+             allow_cash_residual: bool = False) -> TargetPortfolio:
     """Long-only optimizers on the PIT covariance (all paths implemented)."""
     syms = list(cov.columns)
     n = len(syms)
@@ -243,12 +244,29 @@ def optimize(weights_hint: dict[str, float], cov: pd.DataFrame,
         label = "cvar"
     else:
         raise ValueError(f"unknown optimizer method: {method}")
-    eff_max = max(max_weight, 1.0 / n) if n > 0 else max_weight
-    w = _cap(np.asarray(w, dtype=float), eff_max)
+    # DELTA-005: Never silently relax hard max_weight concentration mandate.
+    cash_weight = 0.0
+    if n > 0 and n * max_weight < 1.0 - 1e-9:
+        if not allow_cash_residual:
+            raise ValueError(
+                f"Infeasible weight cap: {n} assets with max_weight={max_weight:.4f} "
+                f"cannot sum to 1.0 (maximum feasible sum is {n * max_weight:.4f})"
+            )
+        w = np.clip(np.asarray(w, dtype=float), 0.0, max_weight)
+        s = float(w.sum())
+        if s <= 0.0:
+            w = np.full(n, max_weight, dtype=float)
+        else:
+            w = np.minimum(w / s, max_weight)
+        cash_weight = max(0.0, 1.0 - float(w.sum()))
+    else:
+        w = _cap(np.asarray(w, dtype=float), max_weight)
     ev = float(np.sqrt(max(float(w @ cov.values @ w), 0.0)))
     er_p = float(sum((er or weights_hint).get(s, 0.0) * float(wi) for s, wi in zip(syms, w)))
-    return TargetPortfolio({s: round(float(wi), 5) for s, wi in zip(syms, w)},
-                           label, round(er_p, 5), round(ev, 5))
+    out_weights = {s: round(float(wi), 5) for s, wi in zip(syms, w)}
+    if cash_weight > 1e-9:
+        out_weights["CASH"] = round(float(cash_weight), 5)
+    return TargetPortfolio(out_weights, label, round(er_p, 5), round(ev, 5))
 
 
 @dataclass(frozen=True, slots=True)

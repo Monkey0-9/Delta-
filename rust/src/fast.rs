@@ -2,30 +2,34 @@
 //! Called from Python via C ABI (cdylib) so no maturin/PyO3 install is needed.
 
 /// Sliding population mean/std, min_periods = w. Invalid prefix = NaN.
+/// Uses numerically stable centered variance (Chan's/two-pass per window)
+/// to avoid catastrophic cancellation on large-offset, small-variance inputs.
 pub fn roll_mean_std(x: &[f64], w: usize, mean: &mut [f64], std: &mut [f64]) {
     if w == 0 || x.len() != mean.len() || x.len() != std.len() || x.is_empty() {
         return;
     }
-    let mut s = 0.0;
-    let mut s2 = 0.0;
     let wf = w as f64;
-    for (i, &v) in x.iter().enumerate() {
-        s += v;
-        s2 += v * v;
-        if i >= w {
-            let o = x[i - w];
-            s -= o;
-            s2 -= o * o;
-        }
-        if i + 1 >= w {
-            let mu = s / wf;
-            let var = (s2 / wf - mu * mu).max(0.0);
-            mean[i] = mu;
-            std[i] = var.sqrt();
-        } else {
+    for i in 0..x.len() {
+        if i + 1 < w {
             mean[i] = f64::NAN;
             std[i] = f64::NAN;
+            continue;
         }
+        let start = i + 1 - w;
+        let win = &x[start..=i];
+        if win.iter().any(|v| !v.is_finite()) {
+            mean[i] = f64::NAN;
+            std[i] = f64::NAN;
+            continue;
+        }
+        let mu = win.iter().sum::<f64>() / wf;
+        let mut m2 = 0.0;
+        for &v in win {
+            let d = v - mu;
+            m2 += d * d;
+        }
+        mean[i] = mu;
+        std[i] = (m2 / wf).sqrt();
     }
 }
 
@@ -95,14 +99,19 @@ pub fn rank_avg(xs: &[f64], out: &mut [f64]) {
     }
 }
 
-/// Pearson correlation of two equal slices. Returns 0 on degenerate input.
+/// Pearson correlation of two equal slices.
+/// DELTA-007: Returns NaN on non-finite, zero-variance, or length < 3 inputs
+/// instead of silently masking missing/corrupt data as 0.0.
 pub fn pearson(a: &[f64], b: &[f64]) -> f64 {
     let n = a.len().min(b.len());
     if n < 3 {
-        return 0.0;
+        return f64::NAN;
     }
     let (mut sa, mut sb) = (0.0, 0.0);
     for i in 0..n {
+        if !a[i].is_finite() || !b[i].is_finite() {
+            return f64::NAN;
+        }
         sa += a[i];
         sb += b[i];
     }
@@ -115,21 +124,24 @@ pub fn pearson(a: &[f64], b: &[f64]) -> f64 {
         va += da * da;
         vb += db * db;
     }
-    if va <= 0.0 || vb <= 0.0 {
-        return 0.0;
+    if va <= 0.0 || vb <= 0.0 || !va.is_finite() || !vb.is_finite() {
+        return f64::NAN;
     }
     let c = cov / (va.sqrt() * vb.sqrt());
-    if c.is_nan() {
-        0.0
-    } else {
+    if c.is_finite() {
         c.clamp(-1.0, 1.0)
+    } else {
+        f64::NAN
     }
 }
 
 /// Spearman rank-IC with scratch buffers (caller-sized n). No allocation.
 pub fn spearman_ic(x: &[f64], y: &[f64], rx: &mut [f64], ry: &mut [f64]) -> f64 {
     if x.len() != y.len() || rx.len() != x.len() || ry.len() != x.len() {
-        return 0.0;
+        return f64::NAN;
+    }
+    if x.iter().any(|v| !v.is_finite()) || y.iter().any(|v| !v.is_finite()) {
+        return f64::NAN;
     }
     rank_avg(x, rx);
     rank_avg(y, ry);
@@ -174,15 +186,15 @@ pub fn simplex_cap(w: &mut [f64], max_weight: f64) -> Result<(), &'static str> {
     if n == 0 {
         return Ok(());
     }
-    if max_weight <= 0.0 {
-        return Err("max_weight must be strictly positive");
+    if !max_weight.is_finite() || max_weight <= 0.0 {
+        return Err("max_weight must be finite and strictly positive");
     }
     if (n as f64) * max_weight < 1.0 - 1e-9 {
         return Err("Infeasible weight cap: n * max_weight < 1.0");
     }
-    for v in w.iter_mut() {
-        if *v < 0.0 || v.is_nan() {
-            *v = 0.0;
+    for v in w.iter() {
+        if !v.is_finite() || *v < 0.0 {
+            return Err("weights must be finite and non-negative");
         }
     }
     let total_sum: f64 = w.iter().sum();
@@ -343,25 +355,35 @@ pub fn var_cvar(returns: &[f64], alpha: f64, out: &mut [f64]) -> bool {
 }
 
 /// Cumulative Volume-Weighted Average Price (VWAP) and rolling deviation bands.
+/// Uses weighted Welford variance to avoid catastrophic cancellation.
 pub fn vwap_bands(prices: &[f64], volumes: &[f64], out_vwap: &mut [f64], out_std: &mut [f64]) {
     let n = prices.len().min(volumes.len()).min(out_vwap.len()).min(out_std.len());
     if n == 0 {
         return;
     }
-    let mut cum_pv = 0.0;
     let mut cum_v = 0.0;
-    let mut cum_pv2 = 0.0;
+    let mut mean = 0.0;
+    let mut m2 = 0.0;
     for i in 0..n {
         let p = prices[i];
-        let v = volumes[i].max(0.0);
-        cum_pv += p * v;
-        cum_v += v;
-        cum_pv2 += p * p * v;
-        if cum_v > 0.0 {
-            let vwap = cum_pv / cum_v;
-            let variance = (cum_pv2 / cum_v - vwap * vwap).max(0.0);
-            out_vwap[i] = vwap;
-            out_std[i] = variance.sqrt();
+        let v = volumes[i];
+        if !p.is_finite() || !v.is_finite() || v < 0.0 {
+            out_vwap[i] = f64::NAN;
+            out_std[i] = f64::NAN;
+            continue;
+        }
+        if v > 0.0 {
+            let new_v = cum_v + v;
+            let delta = p - mean;
+            let r = delta * v / new_v;
+            mean += r;
+            m2 += cum_v * delta * r;
+            cum_v = new_v;
+            out_vwap[i] = mean;
+            out_std[i] = (m2 / cum_v).max(0.0).sqrt();
+        } else if cum_v > 0.0 {
+            out_vwap[i] = mean;
+            out_std[i] = (m2 / cum_v).max(0.0).sqrt();
         } else {
             out_vwap[i] = p;
             out_std[i] = 0.0;
@@ -458,7 +480,7 @@ pub unsafe extern "C" fn delta_spearman_ic(
     ry: *mut f64,
 ) -> f64 {
     if x.is_null() || y.is_null() || rx.is_null() || ry.is_null() || n == 0 {
-        return 0.0;
+        return f64::NAN;
     }
     unsafe {
         spearman_ic(
@@ -751,8 +773,8 @@ mod tests {
         let mut out = [0.0; 4];
         unsafe {
             delta_roll_mean_std(std::ptr::null(), 4, 2, out.as_mut_ptr(), out.as_mut_ptr());
-            assert_eq!(delta_spearman_ic(std::ptr::null(), std::ptr::null(), 0,
-                                         std::ptr::null_mut(), std::ptr::null_mut()), 0.0);
+            assert!(delta_spearman_ic(std::ptr::null(), std::ptr::null(), 0,
+                                      std::ptr::null_mut(), std::ptr::null_mut()).is_nan());
             assert_eq!(delta_erc_sweep(std::ptr::null(), 0, std::ptr::null_mut()), 0.0);
             assert_eq!(delta_simplex_cap(std::ptr::null_mut(), 0, 0.2), -1);
             assert_eq!(delta_black_scholes_greeks(100.0, 100.0, 1.0, 0.2, 0.05, 1, std::ptr::null_mut()), 0);
@@ -772,6 +794,27 @@ mod tests {
         }
         assert!((w[0] - 0.35).abs() < 1e-12);
         assert!(w[1] > w[2] && w[2] == w[3]);
+    }
+
+    #[test]
+    fn roll_mean_std_resists_catastrophic_cancellation() {
+        let base = 1e9;
+        let x = [base + 1.0, base + 2.0, base + 3.0, base + 4.0];
+        let (mut m, mut s) = ([0.0; 4], [0.0; 4]);
+        roll_mean_std(&x, 3, &mut m, &mut s);
+        let expected_std = (2.0f64 / 3.0).sqrt();
+        assert!((s[2] - expected_std).abs() < 1e-10, "got {}", s[2]);
+        assert!((s[3] - expected_std).abs() < 1e-10, "got {}", s[3]);
+    }
+
+    #[test]
+    fn pearson_and_simplex_reject_non_finite_inputs() {
+        assert!(pearson(&[1.0, f64::NAN, 3.0], &[1.0, 2.0, 3.0]).is_nan());
+        assert!(pearson(&[1.0, 1.0, 1.0], &[1.0, 2.0, 3.0]).is_nan());
+        let mut w = [0.5, f64::NAN, 0.5];
+        assert!(simplex_cap(&mut w, 0.6).is_err());
+        let mut neg = [0.5, -0.1, 0.6];
+        assert!(simplex_cap(&mut neg, 0.6).is_err());
     }
 
     #[test]

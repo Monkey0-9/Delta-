@@ -41,6 +41,7 @@ class OrderStatus(StrEnum):
     REJECTED = "rejected"
     EXPIRED = "expired"
     FAILED = "failed"
+    UNKNOWN = "unknown"
 
 
 _TERMINAL_STATUSES = frozenset(
@@ -71,6 +72,18 @@ _ALLOWED_TRANSITIONS: dict[
         {
             OrderStatus.ACKNOWLEDGED,
             OrderStatus.REJECTED,
+            OrderStatus.FAILED,
+            OrderStatus.UNKNOWN,
+        }
+    ),
+    OrderStatus.UNKNOWN: frozenset(
+        {
+            OrderStatus.ACKNOWLEDGED,
+            OrderStatus.PARTIALLY_FILLED,
+            OrderStatus.FILLED,
+            OrderStatus.CANCELLED,
+            OrderStatus.REJECTED,
+            OrderStatus.EXPIRED,
             OrderStatus.FAILED,
         }
     ),

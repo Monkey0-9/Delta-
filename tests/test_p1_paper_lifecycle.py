@@ -47,6 +47,7 @@ def test_paper_lifecycle_approve_ack_fill_reconcile():
 
     order = _order()
     dec = gw.submit(order, ref_price=Decimal("100"), authorized=True,
+                    current_position=Decimal("0"), data_age_s=0.0,
                     price_source="real", broker=to_paper, role="risk_officer")
     assert dec.approved, dec.reasons
     assert dec.submitted is True
@@ -66,6 +67,7 @@ def test_paper_lifecycle_kill_blocks_before_submit():
     order = _order()
     calls: list = []
     dec = gw.submit(order, ref_price=Decimal("100"), authorized=True,
+                    current_position=Decimal("0"), data_age_s=0.0,
                     price_source="real", broker=lambda o: calls.append(o),
                     role="risk_officer")
     assert not dec.approved

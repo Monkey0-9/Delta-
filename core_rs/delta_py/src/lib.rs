@@ -130,6 +130,8 @@ impl PyOrderBook {
     }
 }
 
+type BarTuple = (i64, i64, f64, f64, f64, f64, f64, f64, u64);
+
 #[pyclass(name = "BarAggregator")]
 pub struct PyBarAggregator {
     inner: BarAggregator,
@@ -157,7 +159,7 @@ impl PyBarAggregator {
         price: f64,
         size: f64,
         side: &str,
-    ) -> PyResult<Option<(i64, i64, f64, f64, f64, f64, f64, f64, u64)>> {
+    ) -> PyResult<Option<BarTuple>> {
         let tick = Tick {
             symbol_id: self.inner.symbol_id,
             ts_ns,

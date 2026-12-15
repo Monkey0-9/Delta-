@@ -8,9 +8,17 @@ DELTA OS is an institutional-grade quantitative trading operating system designe
 
 ```
 Delta/
-├── core/                  # Canonical pipeline, domain contracts, and risk engine
+├── core/                  # Canonical pipeline, domain contracts, OMS gateway, and paths
 │   ├── canonical_pipeline.py  # 12-stage institutional quantitative loop
+│   ├── paths.py           # DELTA_HOME / ~/.delta runtime path resolution
 │   └── domain/            # Canonical domain contracts (Asset, Quote, Order, Risk)
+├── core_rs/               # Modular Rust workspace & PyO3 bindings
+│   ├── delta_types/       # Fixed-point Price/Qty/Money, Order, Fill, RiskLimits
+│   ├── delta_book/        # Deterministic L1/L2 OrderBook & streaming bar aggregators
+│   ├── delta_features/    # Native technical & quantitative feature kernels
+│   ├── delta_engine/      # Event loop, fill/slippage simulator, ledger & RiskGate
+│   └── delta_py/          # PyO3 0.29 extension module bridging core_rs to Python
+├── python/delta/          # Layered Rust-backed quant package (analytics, cli, execution, harness)
 ├── tui/                   # High-performance Rust Ratatui 11-screen trading terminal
 │   ├── src/bridge/        # Async JSON-RPC 2.0 client with request-id mapping
 │   ├── src/views/         # Real-time views (Markets, Risk, Portfolio, Execution)
@@ -20,10 +28,11 @@ Delta/
 │   ├── repl.py            # Terminal REPL dispatch & session handling
 │   └── safety.py          # Pre-trade safety governor & authenticated unlock
 ├── data/                  # Market data engine and temporal integrity
-│   ├── market/            # Exchange trading calendar (NYSE / NASDAQ)
+│   ├── market/            # Exchange trading calendars (NYSE / NASDAQ / Global)
 │   └── tick_pit/          # Point-in-Time (PIT) multi-timestamp validation
-├── execution/             # Order management and transaction cost modeling
+├── execution/             # Order management, cost modeling, and Java execution plane
 │   ├── cost_engine.py     # Calibrated transaction cost analysis
+│   ├── java_gateway/      # Pure-JDK 25 Disruptor ring buffer & FIX 4.2/4.4 codec
 │   └── reconciliation/    # Three-way reconciliation (OMS vs Broker vs Ledger)
 ├── research/              # Quantitative alpha and factor lab
 │   ├── alpha_contract.py  # Unified alpha contract and validation pipeline
@@ -31,9 +40,12 @@ Delta/
 ├── governance/            # Regulatory compliance and audit ledger
 │   ├── kill_switch.py     # Enforced emergency circuit breakers
 │   └── compliance.py      # SHA-256 tamper-evident event logging
-└── native/                # Accelerated numerical kernels and LOB
-    ├── lob.py             # Integer-tick order book
-    └── rust/              # Native Rust acceleration
+├── native/                # Python FFI loaders & integer-tick LOB wrapper
+│   ├── accel.py           # C-ABI ctypes loader for delta_native
+│   └── lob.py             # Integer-tick order book wrapper
+├── rust/                  # C-ABI native numerical & NCM SIMD kernels (delta_native)
+│   └── src/fast.rs        # SIMD cosine similarity, Shannon entropy, rolling stats
+└── tests/                 # Unit, E2E, parity, performance, and red-team suites
 ```
 
 ## Running DELTA

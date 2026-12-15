@@ -2,263 +2,100 @@
 
 ## Overview
 
-DELTA is now a **multi-language high-performance quantitative trading platform** designed for institutional-grade speed and reliability. The architecture strategically uses C++, Rust, and C for performance-critical components while maintaining Python for flexibility and research.
+DELTA is a **multi-language high-performance quantitative trading platform** designed for institutional-grade determinism, low latency, and fail-closed safety. Performance-critical order book, simulation, numerical, and execution paths are implemented in **Rust** and **Java**, while **Python** orchestrates research, AI/NCM reasoning, risk governance, and CLI/REPL workflows.
 
-## Language Architecture
+---
 
-### C++ (Ultra-Low Latency < 1μs)
-- **Order Book**: Lock-free data structures, price-time priority matching
-- **Matching Engine**: Sub-microsecond order matching
-- **Portfolio Math**: Vectorized linear algebra with Eigen/Armadillo
-- **Option Pricing**: Black-Scholes, local vol, stochastic vol models
-- **FFT**: Signal processing and fast convolution
+## Language & Crate Architecture
 
-**Performance**: >10M orders/second, <1μs p99 latency
+### 1. Rust Core Engine (`core_rs/` — PyO3 `delta_py`)
+Modular Rust workspace crates (`Cargo.toml`) compiled into the `delta_py` Python extension module via PyO3 0.29:
+- **`core_rs/delta_types`**: Fixed-point `Price`, `Qty`, `Money`, `TimestampNs`, `Side`, `Order`, `Fill`, `RiskLimits`, and `DeltaError` contracts (eliminating floating-point drift).
+- **`core_rs/delta_book`**: Deterministic L1/L2 `OrderBook` with $O(1)$ cached top-of-book, $O(\log N)$ level updates, monotonic timestamp validation, and streaming bar aggregators (Time, Volume, Dollar, Imbalance).
+- **`core_rs/delta_features`**: Native technical and quantitative feature kernels.
+- **`core_rs/delta_engine`**: Deterministic event loop, fill/slippage simulator, portfolio ledger, and fail-closed `RiskGate` (kill switch, notional/leverage/drawdown checks).
+- **`core_rs/delta_py`**: PyO3 `cdylib`/`rlib` bindings exposing `core_rs` types, order book, features, and simulation engine to `python/delta/`.
 
-### Rust (High-Throughput >5M ops/s)
-- **Event Queue**: Lock-free concurrent processing
-- **Data Pipeline**: Multi-threaded tick ingestion
-- **Network I/O**: FIX, TCP, UDP protocol handling
-- **Serialization**: Cap'n Proto, FlatBuffers binary formats
-- **Backtesting**: Event-driven parallel execution
+### 2. Rust Native C-ABI Kernels (`rust/` — `delta_native`)
+Standalone C-ABI `cdylib` (`delta_native.dll` / `libdelta_native.so`) loaded dynamically via `ctypes` in `native/accel.py` with automatic NumPy fallbacks:
+- **Technical & Statistical Kernels**: Wilder RSI, Rolling Mean/Std, Spearman Rank IC, Equal Risk Contribution (ERC) covariance sweeps.
+- **NCM SIMD Kernels (`rust/src/fast.rs`)**: `delta_ncm_similarity` (AVX/NEON cosine alignment) and `delta_ncm_entropy` (zero-allocation Shannon entropy).
 
-**Performance**: >5M events/second, <10μs p99 latency
+### 3. Java Execution Plane (`execution/java_gateway/`)
+Pure-JDK 25 lock-free execution gateway (PAPER/SIM rails):
+- **Disruptor SPSC Ring Buffer**: Cache-line-padded ring buffer for low-jitter order handoff.
+- **Integer-Tick FIFO Matching**: Price-time priority matching engine.
+- **FIX 4.2 / 4.4 Stream Codec**: Zero-copy parser/serializer with strict tag-10 checksum validation.
 
-### C (FFI & Systems)
-- **Python Bindings**: pybind11, PyO3 FFI bridges
-- **Memory Management**: Shared memory, arena allocators
-- **System Operations**: Clock sync, hardware timers
-- **Zero-Copy**: Shared memory regions
+### 4. Python Orchestration (`python/delta/`, `core/`, `delta_os/`, `research/`)
+- **Layered Quant Package (`python/delta/`)**: `analytics`, `cli`, `config`, `data`, `execution` (`replay.py`), `harness` (`algo.py`, `orchestrator.py`, `parallel.py`, `research.py`), and `strategy`.
+- **Canonical 12-Stage Pipeline (`core/canonical_pipeline.py`)**: End-to-end PIT ingestion, feature extraction, alpha neutralization, regime classification, portfolio allocation, risk firewall, OMS, reconciliation, and SHA-256 audit logging.
 
-### Python (Orchestration)
-- **Strategy Definition**: Research and experimentation
-- **LLM Integration**: AI orchestration and synthesis
-- **Configuration**: Experiment management
-- **Visualization**: Reporting and analysis
-- **API Wrappers**: Native kernel interfaces
+---
 
-## Performance Targets
+## Architecture Diagram
 
-| Component | Python | C++ | Rust | Speedup |
-|-----------|--------|-----|------|---------|
-| Order Book | 100K ops/s | 10M ops/s | - | 100x |
-| Matching | 50K ops/s | 10M ops/s | - | 200x |
-| Event Queue | 50K ops/s | - | 5M ops/s | 100x |
-| Data Ingest | 100K ticks/s | - | 10M ticks/s | 100x |
-| Portfolio Calc | 1K port/s | 100K port/s | - | 100x |
+```text
+┌────────────────────────────────────────────────────────────────────────┐
+│                     Python Orchestration Layer                         │
+│   python/delta/ · core/ · delta_os/ · research/ · apps/cli/            │
+└───────────────┬────────────────────────────────────────┬───────────────┘
+                │ PyO3 (delta_py) & C-ABI (delta_native) │ TCP Loopback
+┌───────────────▼───────────────────────┐  ┌─────────────▼───────────────┐
+│        Rust Workspace (Cargo)         │  │    Java Execution Plane     │
+├───────────────────────────────────────┤  ├─────────────────────────────┤
+│ core_rs/delta_types, delta_book       │  │ Disruptor SPSC Ring Buffer  │
+│ core_rs/delta_features, delta_engine  │  │ Integer-Tick FIFO Matching  │
+│ rust/ (delta_native SIMD & stats)     │  │ FIX 4.2 / 4.4 Stream Codec  │
+│ tui/  (Ratatui 11-view terminal)      │  │ (PAPER / SIM rails only)    │
+└───────────────────────────────────────┘  └─────────────────────────────┘
+```
+
+---
 
 ## Building Native Components
 
 ### Prerequisites
+- **Rust**: `1.80+` with `cargo` (`core_rs/`, `rust/`, `tui/`)
+- **Python**: `3.11+` (`pip install -r requirements.txt` and `pip install -e ".[dev]"`)
+- **Java** *(optional, for Java execution plane)*: JDK `25+` (`javac`, `java`)
 
-**C++ Build:**
-- CMake 3.20+
-- C++20 compiler (GCC 10+, Clang 12+, MSVC 2019+)
-- pybind11
-- Python development headers
+### Build & Verify Commands
 
-**Rust Build:**
-- Rust 1.70+
-- Cargo
-- PyO3
+```bash
+# Build all Rust workspace crates in release mode (opt-level 3, fat LTO)
+cargo build --workspace --release
 
-### Build Instructions
+# Run all Rust unit and TUI integration tests
+cargo test --workspace
 
-#### Windows (PowerShell)
+# Run Rust/Python parity, throughput benchmark, and adversarial red-team suites
+python -m pytest tests/parity/ tests/perf/ tests/red_team/ tests/unit_py/ -v
+```
+
+### Compile & Start the Java Execution Plane *(Optional)*
 ```powershell
-# Build C++ components
-.\build_cpp.bat
-
-# Build Rust components
-.\build_rust.bat
-
-# Run benchmarks
-python benchmark_performance.py
+# Windows (PowerShell)
+$src = (Get-ChildItem -Recurse -Filter *.java -Path "execution/java_gateway/src").FullName
+javac -d "execution/java_gateway/bin" $src
+java -Xmx256m -cp execution/java_gateway/bin delta.execution.DeltaJavaGatewayServer 9876
 ```
-
-#### Linux/macOS (Bash)
-```bash
-# Build C++ components
-chmod +x build_cpp.sh
-./build_cpp.sh
-
-# Build Rust components
-chmod +x build_rust.sh
-./build_rust.sh
-
-# Run benchmarks
-python benchmark_performance.py
-```
-
-## Using Native Components
-
-### C++ Order Book
-```python
-from python.delta.cpp import OrderBook, Order, OrderSide, MatchingEngine, OrderType
-
-# Create C++ order book
-book = OrderBook("AAPL")
-engine = MatchingEngine(book)
-
-# Submit order
-order = Order(
-    order_id=1,
-    side=OrderSide::BUY,
-    price=150.0,
-    quantity=1000.0,
-    timestamp_ns=1234567890000,
-    participant="DEFAULT"
-)
-result = engine.submit_limit_order(order, OrderType::LIMIT)
-
-print(f"Status: {result.status}")
-print(f"Filled: {result.filled_quantity}")
-print(f"Average Price: {result.average_price}")
-```
-
-### Rust Event Queue
-```python
-from delta_rust import EventQueue, Event, EventType
-from datetime import datetime, timezone
-
-# Create Rust event queue
-queue = EventQueue()
-
-# Enqueue event
-event = Event(
-    event_id="EVENT_001",
-    event_type=EventType::MARKET_DATA,
-    timestamp=datetime.now(timezone.utc),
-    symbol="AAPL",
-    metadata={}
-)
-queue.enqueue(event)
-
-# Process events
-queue.process_all()
-```
-
-### Fallback to Python
-```python
-from python.delta.cpp import CPP_AVAILABLE
-
-if CPP_AVAILABLE:
-    from python.delta.cpp import OrderBook as CppOrderBook
-    book = CppOrderBook("AAPL")
-else:
-    from simulation.market_simulator import OrderBook as PyOrderBook
-    book = PyOrderBook("AAPL", "NYSE")
-```
-
-## Architecture Diagram
-
-```
-┌─────────────────────────────────────────────────────────────┐
-│                        Python Layer                          │
-│  (Strategy, Research, LLM, Configuration, Visualization)      │
-└────────────────────┬────────────────────────────────────────┘
-                     │
-        ┌────────────┼────────────┐
-        │            │            │
-        ▼            ▼            ▼
-┌──────────────┐ ┌──────────────┐ ┌──────────────┐
-│   C++ (FFI)  │ │   Rust (FFI) │ │    C (FFI)   │
-├──────────────┤ ├──────────────┤ ├──────────────┤
-│ Order Book   │ │ Event Queue  │ │ Memory Mgmt  │
-│ Matching     │ │ Data Pipeline│ │ Clock Sync   │
-│ Portfolio    │ │ Network I/O  │ │ Shared Mem   │
-│ Option Pric  │ │ Backtesting  │ │ System Ops   │
-└──────────────┘ └──────────────┘ └──────────────┘
-        │                  │                  │
-        └──────────────────┴──────────────────┘
-                           │
-                    ┌──────▼──────┐
-                    │  Hardware   │
-                    │  CPU/GPU    │
-                    └─────────────┘
-```
-
-## Performance Optimization Techniques
-
-### Memory Management
-- **Arena Allocators**: For high-frequency allocations
-- **Memory Pools**: Pre-allocated buffers
-- **Zero-Copy**: Shared memory regions
-- **SIMD Alignment**: For vectorized operations
-
-### Concurrency
-- **Lock-Free Data Structures**: For order book and event queue
-- **Thread Pools**: For parallel processing
-- **Actor Model**: For message passing
-- **Erlang-style Processes**: For fault tolerance
-
-### Algorithms
-- **Skip Lists**: For order book levels
-- **RB Trees**: For price-time priority
-- **Bloom Filters**: For duplicate detection
-- **K-d Trees**: For multi-dimensional queries
-
-### Compiler Optimizations
-- **-O3**: Maximum optimization
-- **-march=native**: CPU-specific optimizations
-- **-ffast-math**: Fast floating-point math
-- **LTO**: Link-time optimization
-- **PGO**: Profile-guided optimization
-
-## Benchmarking
-
-Run the comprehensive benchmark suite:
 
 ```bash
-python benchmark_performance.py
+# Linux / macOS
+mkdir -p execution/java_gateway/bin
+javac -d execution/java_gateway/bin $(find execution/java_gateway/src -name "*.java")
+java -Xmx256m -cp execution/java_gateway/bin delta.execution.DeltaJavaGatewayServer 9876
 ```
 
-This will compare:
-- Python vs C++ order book performance
-- Python vs Rust event queue performance
-- Native Rust functions
-- Overall system throughput
+---
 
-Results are saved to `benchmark_results.json`.
+## Measured Benchmarks & Verification
 
-## Development Workflow
+For empirical hardware measurements (Java Disruptor ring buffer, Rust `delta_native` vs NumPy/Pandas speedups, 12-stage pipeline latency, and TCP loopback IPC tax), see [BENCHMARKS.md](BENCHMARKS.md) and [docs/PERF_RUNTIME_VERDICT.md](docs/PERF_RUNTIME_VERDICT.md).
 
-1. **Implement in Python first** for algorithm validation
-2. **Rewrite in C++/Rust** for performance-critical paths
-3. **Add Python bindings** via pybind11/PyO3
-4. **Benchmark** against Python implementation
-5. **Validate correctness** with numerical comparisons
-6. **Roll out gradually** with feature flags
-
-## Future Roadmap
-
-### Phase 1 (Current)
-- ✅ C++ order book and matching engine
-- ✅ Rust event queue
-- ✅ Python bindings
-- 🔄 Benchmarking and validation
-
-### Phase 2 (Next)
-- C++ portfolio math kernels
-- Rust data pipeline
-- C++ option pricing engines
-- Rust backtesting engine
-
-### Phase 3
-- GPU acceleration (CUDA/OpenCL)
-- FPGA offloading for ultra-low latency
-- Distributed computing support
-- Real-time performance monitoring
-
-## License
-
-Same as main DELTA project.
-
-## Contributing
-
-When contributing native code:
-1. Follow the language-specific style guides
-2. Add comprehensive benchmarks
-3. Include Python bindings
-4. Document performance characteristics
-5. Validate against Python reference implementation
+Run the throughput and parity test suites directly:
+```bash
+python -m pytest tests/perf/test_throughput_bench.py -v
+python -m pytest tests/parity/test_rust_python_parity.py -v
+```

@@ -815,13 +815,14 @@ class CanonicalInstitutionalPipeline:
                     # strategy cycle; kill/limits/stale are the enforced gates.
                     idempotency_key=f"pipe-probe-{uuid.uuid4().hex}",
                     authorized=True,
-                    price_source="real",
+                    price_source="hash_seeded" if getattr(self, "_last_market_synthetic", False) else "real",
                 )
                 decision = firewall.check(
                     intent,
                     ref_price=Decimal(str(price)),
                     current_position=Decimal(
                         str(self.positions.get(symbol, 0.0))),
+                    data_age_s=0.0,
                 )
                 # Roll back the probe reservation: pre-checks observe the
                 # firewall, they never consume keys.

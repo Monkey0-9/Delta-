@@ -33,9 +33,12 @@ def _gw(**kw):
     return OrderGateway(firewall=RiskFirewall(), **kw)
 
 
+_SNAP = dict(current_position=Decimal("0"), data_age_s=0.0, price_source="real")
+
+
 def test_approval_without_broker_is_not_a_submission():
     d = _gw().submit(_order(), ref_price=Decimal("100"), authorized=True,
-                     role="risk_officer")
+                     role="risk_officer", **_SNAP)
     assert d.approved is True
     assert d.submitted is False, "approval-only must not read as submitted"
     assert d.order.status == OrderStatus.RISK_APPROVED
@@ -44,7 +47,7 @@ def test_approval_without_broker_is_not_a_submission():
 
 def test_broker_ack_advances_to_acknowledged():
     d = _gw().submit(_order(), ref_price=Decimal("100"), authorized=True,
-                     role="risk_officer", broker=lambda o: {"ack": "ok"})
+                     role="risk_officer", broker=lambda o: {"ack": "ok"}, **_SNAP)
     assert d.approved is True
     assert d.submitted is True
     assert d.order.status == OrderStatus.ACKNOWLEDGED
@@ -53,11 +56,31 @@ def test_broker_ack_advances_to_acknowledged():
 def test_broker_rejection_lands_rejected():
     d = _gw().submit(_order(), ref_price=Decimal("100"), authorized=True,
                      role="risk_officer",
-                     broker=lambda o: {"accepted": False, "reason": "HALTED"})
+                     broker=lambda o: {"accepted": False, "reason": "HALTED"}, **_SNAP)
     assert d.approved is False
     assert d.submitted is False
     assert d.order.status == OrderStatus.REJECTED
     assert "broker_rejected" in d.reasons
+
+
+def test_malformed_or_empty_broker_ack_lands_unknown():
+    for bad_ack in (None, {}, "ok", {"foo": "bar"}):
+        d = _gw().submit(_order(), ref_price=Decimal("100"), authorized=True,
+                         role="risk_officer", broker=lambda o, a=bad_ack: a, **_SNAP)
+        assert d.approved is False
+        assert d.submitted is True
+        assert d.order.status == OrderStatus.UNKNOWN
+        assert "broker_ack_ambiguous" in d.reasons
+        assert d.audit_entry.get("reconciliation_required") is True
+
+
+def test_missing_risk_snapshot_defaults_fail_closed():
+    d = _gw().submit(_order(), ref_price=Decimal("100"), authorized=True,
+                     role="risk_officer")
+    assert d.approved is False
+    assert "missing_current_position" in d.reasons
+    assert "missing_or_invalid_data_age" in d.reasons
+    assert "missing_price_source" in d.reasons
 
 
 def test_missing_role_refused_on_production_path():
@@ -78,7 +101,7 @@ def test_underprivileged_role_refused():
 def test_explicit_legacy_gateway_still_warns_and_routes():
     with pytest.warns(FutureWarning):
         d = _gw(require_role=False).submit(
-            _order(), ref_price=Decimal("100"), authorized=True)
+            _order(), ref_price=Decimal("100"), authorized=True, **_SNAP)
     assert d.approved is True
     assert d.audit_entry.get("legacy_bypass") is True
 
@@ -130,20 +153,24 @@ def test_firewall_enforces_gross_and_leverage_ceilings():
                            authorized=True, price_source="real")
 
     d = fw.check(_intent(50), ref_price=Decimal("100"),
+                 current_position=Decimal("0"), data_age_s=0.0,
                  portfolio_gross=Decimal("4000"),
                  portfolio_equity=Decimal("10000"))
     assert d.verdict.value == "approve", d.reasons
     d = fw.check(_intent(70), ref_price=Decimal("100"),
+                 current_position=Decimal("0"), data_age_s=0.0,
                  portfolio_gross=Decimal("4000"),
                  portfolio_equity=Decimal("10000"))
     assert d.verdict.value == "block"
     assert "gross_exposure_breach" in d.reasons  # 4000+7000 > 10000
     d = fw.check(_intent(50), ref_price=Decimal("100"),
+                 current_position=Decimal("0"), data_age_s=0.0,
                  portfolio_gross=Decimal("4000"),
                  portfolio_equity=Decimal("4000"))
     assert d.verdict.value == "block"
     assert "leverage_breach" in d.reasons  # 9000/4000 = 2.25 > 2
     d = fw.check(_intent(50), ref_price=Decimal("100"),
+                 current_position=Decimal("0"), data_age_s=0.0,
                  portfolio_gross=Decimal("4000"),
                  portfolio_equity=None)
     assert d.verdict.value == "block"

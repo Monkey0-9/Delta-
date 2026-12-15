@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import math
+import threading
+
 import os
 import warnings
 from datetime import datetime, timezone
@@ -163,6 +166,7 @@ class RiskFirewall:
         # per-symbol duplicative-order cap. Keyed by `now` (injectable).
         self._msg_times: list[datetime] = []
         self._dup_events: dict[tuple[str, str, str], list[datetime]] = {}
+        self._lock = threading.RLock()
 
     @property
     def limits(self) -> RiskLimits:
@@ -177,9 +181,37 @@ class RiskFirewall:
         intent: TradeIntent,
         *,
         ref_price: Decimal | None = None,
-        current_position: Decimal = Decimal("0"),
+        current_position: Decimal | None = None,
         current_position_notional: Decimal | None = None,
-        data_age_s: float = 0.0,
+        data_age_s: float | None = None,
+        now: datetime | None = None,
+        portfolio_var: Decimal | None = None,
+        symbol: str | None = None,
+        portfolio_gross: Decimal | None = None,
+        portfolio_equity: Decimal | None = None,
+    ) -> RiskDecision:
+        with self._lock:
+            return self._check_unlocked(
+                intent,
+                ref_price=ref_price,
+                current_position=current_position,
+                current_position_notional=current_position_notional,
+                data_age_s=data_age_s,
+                now=now,
+                portfolio_var=portfolio_var,
+                symbol=symbol,
+                portfolio_gross=portfolio_gross,
+                portfolio_equity=portfolio_equity,
+            )
+
+    def _check_unlocked(
+        self,
+        intent: TradeIntent,
+        *,
+        ref_price: Decimal | None = None,
+        current_position: Decimal | None = None,
+        current_position_notional: Decimal | None = None,
+        data_age_s: float | None = None,
         now: datetime | None = None,
         portfolio_var: Decimal | None = None,
         symbol: str | None = None,
@@ -286,8 +318,12 @@ class RiskFirewall:
             else -intent.quantity
         )
 
+        if current_position is None and current_position_notional is None:
+            reasons.append("missing_current_position")
+        pos_qty = current_position if current_position is not None else Decimal("0")
+
         if (
-            abs(current_position + signed)
+            abs(pos_qty + signed)
             > self._limits.max_intraday_position
         ):
             reasons.append("intraday_position_breach")
@@ -295,7 +331,7 @@ class RiskFirewall:
         if ref_price is not None and ref_price > 0:
             if current_position_notional is None:
                 # Backward-compatible estimate from qty position.
-                current_notional = abs(current_position) * ref_price
+                current_notional = abs(pos_qty) * ref_price
             else:
                 current_notional = abs(current_position_notional)
             new_notional = current_notional + intent.quantity * ref_price
@@ -341,16 +377,23 @@ class RiskFirewall:
                 reasons.append("price_tolerance_breach")
 
         # ---------------------------------------------------------------
-        # 7. Stale market data
+        # 7. Stale or missing market data
         # ---------------------------------------------------------------
-        if data_age_s > self._limits.stale_data_ttl_s:
+        if data_age_s is None or not math.isfinite(data_age_s) or data_age_s < 0:
+            reasons.append("missing_or_invalid_data_age")
+        elif data_age_s > self._limits.stale_data_ttl_s:
             reasons.append("stale_market_data")
 
         # ---------------------------------------------------------------
-        # 7a. W94: Reject synthetic/demo price sources
+        # 7a. W94 / DELTA-003: Reject synthetic, missing, or unverified price sources
         # ---------------------------------------------------------------
-        if hasattr(intent, 'price_source') and intent.price_source in ("demo_fallback", "synthetic", "hash_seeded"):
-            reasons.append(f"invalid_price_source_{intent.price_source}")
+        ps = getattr(intent, "price_source", None)
+        if not isinstance(ps, str) or not ps.strip():
+            reasons.append("missing_price_source")
+        elif ps in ("demo_fallback", "synthetic", "hash_seeded", "missing", "unverified"):
+            reasons.append(f"invalid_price_source_{ps}")
+        elif ps not in ("real", "live", "exchange", "broker", "paper"):
+            reasons.append(f"unverified_price_source_{ps}")
 
         # ---------------------------------------------------------------
         # 7b. Portfolio VaR cap (wired to risk.post_trade.monitor estimators)

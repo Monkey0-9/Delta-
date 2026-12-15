@@ -72,13 +72,13 @@ class KillSwitch:
                 board.rearm(actor=actor)
 
     def is_active(self) -> bool:
-        """Live kill view: board any_active() when bound, else snapshot."""
+        """Live kill view: board any_active() when bound, else snapshot (fail-closed)."""
         board = self._board
         if board is not None:
             try:
                 return bool(board.any_active())
             except Exception:
-                pass
+                return True
         with self._lock:
             return self._active
 
@@ -88,7 +88,7 @@ class KillSwitch:
             return self._active
 
     def assert_execution_allowed(self) -> None:
-        if self.active:
+        if self.is_active():
             raise RuntimeError(
                 "GLOBAL KILL SWITCH ACTIVE"
             )

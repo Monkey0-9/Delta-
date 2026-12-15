@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -32,10 +33,16 @@ class ExecutionJournal:
 
     def save_atomic(self, path: Path) -> None:
         path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.{time.time_ns()}.tmp")
         payload = json.dumps(asdict(self), indent=2, sort_keys=True)
-        tmp.write_text(payload, encoding="utf-8")
-        os.replace(tmp, path)
+        replaced = False
+        try:
+            tmp.write_text(payload, encoding="utf-8")
+            os.replace(tmp, path)
+            replaced = True
+        finally:
+            if not replaced:
+                tmp.unlink(missing_ok=True)
 
     @classmethod
     def load(cls, path: Path) -> "ExecutionJournal":
@@ -85,6 +92,24 @@ def run_replay(
     """Stream validated historical bars through PaperBrokerAdapter with atomic journaling."""
     broker = PaperBrokerAdapter(config)
     journal = ExecutionJournal.load(journal_path) if journal_path else ExecutionJournal(cash=config.initial_cash)
+    if journal.last_ts_ns > 0 and journal.fills:
+        for f in journal.fills:
+            f_sym_id = int(f["symbol_id"])
+            f_ts = int(f["ts_ns"])
+            broker.on_market_price(f_sym_id, f_ts, float(f["fill_price"]))
+            broker.submit_market_order(
+                int(f["client_order_id"]),
+                OrderIntent(
+                    symbol=symbol,
+                    symbol_id=f_sym_id,
+                    ts_ns=f_ts,
+                    side=f["side"],
+                    qty=float(f["qty"]),
+                ),
+            )
+    if journal.halted:
+        broker.trigger_kill_switch("resumed from halted journal")
+        return broker, journal
     seen_ids = set(journal.seen_order_ids)
     id_gen = ClientOrderIdGenerator(f"replay-{symbol}")
     targets = strategy.generate_target_positions(market_data.closes)

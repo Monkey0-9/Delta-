@@ -198,13 +198,13 @@ def read_persisted_safety_mode() -> str | None:
             return None
         d, _ = read_session_dict(p, backup=False, _stacklevel=3)
         if not d:
-            return None
+            return "HALTED"
         v = d.get("safety_mode")
         if isinstance(v, str) and v.strip():
             return v.strip().upper()
         return None
     except Exception:
-        return None
+        return "HALTED"
 
 
 def persist_safety_mode(mode: str) -> None:
@@ -543,10 +543,10 @@ class SafetyState:
         # no-token calls keep legacy behavior (callers enforce); REPL/bridge
         # pass the token through so the core enforces too. Denials are
         # audit-logged and stay HALTED.
-        if token is not None:
-            import os as _os
-            expected = _os.environ.get("DELTA_UNLOCK_TOKEN", "")
-            if not expected or not _tokens_match(token, expected):
+        import os as _os
+        expected = _os.environ.get("DELTA_UNLOCK_TOKEN", "")
+        if token is not None or (self.require_auth and expected):
+            if not token or not expected or not _tokens_match(token, expected):
                 try:
                     self.compliance.append("unlock_denied", {"actor": _scrub(actor)})
                 except Exception:

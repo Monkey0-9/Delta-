@@ -1615,7 +1615,9 @@ class Terminal:
         else:
             price_source = "stale"
 
-        fw = self.__dict__.setdefault("_firewall", RiskFirewall())
+        from core.paths import delta_path as _delta_path
+        _seen_path = _delta_path("oms", "seen_keys.txt") if os.environ.get("DELTA_HOME") else None
+        fw = self.__dict__.setdefault("_firewall", RiskFirewall(seen_keys_path=_seen_path))
         idem = f"os-{sym}-{side}-{qty}-{px}"
         try:
             fw_decision = fw.check(
@@ -1702,7 +1704,12 @@ class Terminal:
         from core.domain.order import Order, OrderSide, OrderType
         from security.authorization import Role, normalize_role
 
-        gw = self.__dict__.setdefault("_order_gateway", OrderGateway(firewall=fw, require_role=True))
+        from core.paths import delta_path as _delta_path
+        _gw_persist = _delta_path("oms", "gateway_intents.sqlite3") if os.environ.get("DELTA_HOME") else None
+        gw = self.__dict__.setdefault(
+            "_order_gateway",
+            OrderGateway(firewall=fw, require_role=True, persist_path=_gw_persist),
+        )
 
         verified_token = kw.get("unlock-token") or kw.get("token") or os.environ.get("DELTA_FORCE_TOKEN")
         expected_token = os.environ.get("DELTA_UNLOCK_TOKEN", "")

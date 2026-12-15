@@ -11,6 +11,13 @@ extern "C" {
 void delta_sweep_asks(uint64_t buy_qty, const double* prices, const uint64_t* qtys,
                       size_t levels, uint64_t* filled, double* notional,
                       size_t* touched, double* vwap) {
+    if (!prices || !qtys) {
+        if (filled) *filled = 0;
+        if (notional) *notional = 0.0;
+        if (touched) *touched = 0;
+        if (vwap) *vwap = 0.0;
+        return;
+    }
     uint64_t rem = buy_qty, fill = 0;
     double notion = 0.0;
     size_t touch = 0;
@@ -32,6 +39,12 @@ void delta_sweep_asks(uint64_t buy_qty, const double* prices, const uint64_t* qt
 void delta_depth_stats(const double* a_px, const uint64_t* a_q, size_t na,
                        uint64_t bid_qty_total,
                        double* ask_depth, double* ask_vwap, double* imbalance) {
+    if (!a_px || !a_q) {
+        if (ask_depth) *ask_depth = 0.0;
+        if (ask_vwap) *ask_vwap = 0.0;
+        if (imbalance) *imbalance = bid_qty_total > 0 ? 1.0 : 0.0;
+        return;
+    }
     double notion = 0.0;
     uint64_t depth = 0;
     for (size_t i = 0; i < na; ++i) { depth += a_q[i]; notion += (double)a_q[i] * a_px[i]; }

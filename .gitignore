@@ -98,6 +98,10 @@ DELTA_*.md
 parity_check_gate.exe
 *.pyd
 *.whl
+cpp/*.dll
+cpp/*.exe
+cpp/build/
+py-yfinance/
 # Legacy plan archive is tracked; other archive/ scratch stays ignored
 archive/*
 !archive/legacy_plans/

@@ -7,8 +7,10 @@ Broker-reconciled fills must be imported through a separate trusted adapter.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import secrets
 import sqlite3
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -43,6 +45,68 @@ def _canonical(value: Any) -> str:
 def _hash(previous_hash: str, event_json: str) -> str:
     envelope = {"previous_hash": previous_hash, "event": json.loads(event_json)}
     return hashlib.sha256(_canonical(envelope).encode("utf-8")).hexdigest()
+
+
+def _checkpoint_paths(
+    raw_path: str,
+    checkpoint_path: str | Path | None = None,
+) -> tuple[Path | None, Path | None]:
+    if raw_path == ":memory:":
+        return None, None
+    cp_env = os.environ.get("DELTA_LEDGER_CHECKPOINT", "").strip()
+    cp = Path(checkpoint_path) if checkpoint_path is not None else (
+        Path(cp_env) if cp_env else Path(f"{raw_path}.checkpoint.json")
+    )
+    key_path = Path(f"{raw_path}.signing.key")
+    return cp, key_path
+
+
+def _load_or_create_signing_key(key_path: Path | None) -> bytes:
+    env_key = os.environ.get("DELTA_LEDGER_SIGNING_KEY", "").strip()
+    if env_key:
+        return env_key.encode("utf-8")
+    if key_path is not None and key_path.exists():
+        return key_path.read_bytes().strip()
+    raw = secrets.token_hex(32).encode("utf-8")
+    if key_path is not None:
+        key_path.parent.mkdir(parents=True, exist_ok=True)
+        key_path.write_bytes(raw)
+        try:
+            os.chmod(key_path, 0o600)
+        except OSError:
+            pass
+    return raw
+
+
+def _sign_checkpoint(key: bytes, sequence: int, event_hash: str, count: int) -> str:
+    payload = f"{sequence}:{event_hash}:{count}".encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def _write_checkpoint(
+    raw_path: str,
+    sequence: int,
+    event_hash: str,
+    count: int,
+    timestamp: str,
+    checkpoint_path: str | Path | None = None,
+) -> None:
+    cp, key_path = _checkpoint_paths(raw_path, checkpoint_path)
+    if cp is None:
+        return
+    key = _load_or_create_signing_key(key_path)
+    sig = _sign_checkpoint(key, sequence, event_hash, count)
+    data = {
+        "sequence": sequence,
+        "event_hash": event_hash,
+        "count": count,
+        "updated_utc": timestamp,
+        "hmac": sig,
+    }
+    cp.parent.mkdir(parents=True, exist_ok=True)
+    tmp = cp.with_suffix(".tmp")
+    tmp.write_text(_canonical(data), encoding="utf-8")
+    tmp.replace(cp)
 
 
 def _connect(path: str | Path | None = None) -> tuple[sqlite3.Connection, str]:
@@ -85,6 +149,7 @@ def _connect(path: str | Path | None = None) -> tuple[sqlite3.Connection, str]:
 def append_outcome(
     event: Mapping[str, Any],
     path: str | Path | None = None,
+    checkpoint_path: str | Path | None = None,
 ) -> OutcomeReceipt:
     """Append a manual/unverified outcome under a SQLite transaction.
 
@@ -137,7 +202,13 @@ def append_outcome(
             (event_id, timestamp, previous_hash, event_json, event_hash),
         )
         sequence = int(cursor.lastrowid)
+        count_row = conn.execute("SELECT COUNT(*) AS c FROM cli_learning_outcomes").fetchone()
+        total_count = int(count_row["c"]) if count_row else sequence
         conn.commit()
+        _write_checkpoint(
+            actual_path, sequence, event_hash, total_count, timestamp,
+            checkpoint_path=checkpoint_path,
+        )
         return OutcomeReceipt(
             event_id=event_id,
             sequence=sequence,
@@ -152,8 +223,11 @@ def append_outcome(
         conn.close()
 
 
-def verify_ledger(path: str | Path | None = None) -> dict[str, Any]:
-    """Verify sequence and hash linkage without changing any row."""
+def verify_ledger(
+    path: str | Path | None = None,
+    checkpoint_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Verify sequence, hash linkage, and external signed checkpoint."""
     conn, actual_path = _connect(path)
     try:
         rows = conn.execute(
@@ -161,6 +235,7 @@ def verify_ledger(path: str | Path | None = None) -> dict[str, Any]:
             "FROM cli_learning_outcomes ORDER BY sequence"
         ).fetchall()
         expected_previous = _ZERO_HASH
+        seq_to_hash: dict[int, str] = {}
         for row in rows:
             sequence = int(row["sequence"])
             stored_previous = str(row["previous_hash"])
@@ -184,11 +259,48 @@ def verify_ledger(path: str | Path | None = None) -> dict[str, Any]:
                     "first_bad_sequence": sequence, "path": actual_path,
                     "reason": "hash_or_link_mismatch",
                 }
+            seq_to_hash[sequence] = stored_hash
             expected_previous = stored_hash
+
+        cp, key_path = _checkpoint_paths(actual_path, checkpoint_path)
+        checkpoint_verified = False
+        if cp is not None and cp.exists():
+            try:
+                cp_data = json.loads(cp.read_text(encoding="utf-8"))
+                cp_seq = int(cp_data["sequence"])
+                cp_hash = str(cp_data["event_hash"])
+                cp_count = int(cp_data["count"])
+                cp_hmac = str(cp_data["hmac"])
+            except Exception:
+                return {
+                    "valid": False, "count": len(rows),
+                    "path": actual_path, "reason": "invalid_checkpoint_format",
+                }
+            key = _load_or_create_signing_key(key_path)
+            expected_hmac = _sign_checkpoint(key, cp_seq, cp_hash, cp_count)
+            if not hmac.compare_digest(cp_hmac, expected_hmac):
+                return {
+                    "valid": False, "count": len(rows),
+                    "path": actual_path, "reason": "checkpoint_signature_invalid",
+                }
+            if len(rows) < cp_count or cp_seq not in seq_to_hash:
+                return {
+                    "valid": False, "count": len(rows),
+                    "path": actual_path, "reason": "truncated_or_rolled_back_ledger",
+                }
+            if seq_to_hash[cp_seq] != cp_hash:
+                return {
+                    "valid": False, "count": len(rows),
+                    "first_bad_sequence": cp_seq,
+                    "path": actual_path, "reason": "checkpoint_anchor_mismatch",
+                }
+            checkpoint_verified = True
+
         return {
             "valid": True,
             "count": len(rows),
             "last_hash": expected_previous,
+            "checkpoint_verified": checkpoint_verified,
             "path": actual_path,
         }
     finally:
