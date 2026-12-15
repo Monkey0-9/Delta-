@@ -73,12 +73,29 @@ _ACCEPTED_ACK_STATUSES = frozenset({
 })
 
 
-def _classify_broker_ack(ack: Any) -> str:
+_NONTERMINAL_RECOVERABLE_STATUSES = (
+    OrderStatus.SUBMITTED.value,
+    OrderStatus.UNKNOWN.value,
+    OrderStatus.ACKNOWLEDGED.value,
+    OrderStatus.PARTIALLY_FILLED.value,
+    OrderStatus.CANCEL_PENDING.value,
+)
+_TERMINAL_ORDER_STATUSES = frozenset({
+    OrderStatus.FILLED,
+    OrderStatus.CANCELLED,
+    OrderStatus.REJECTED,
+    OrderStatus.EXPIRED,
+    OrderStatus.FAILED,
+})
+
+
+def _classify_broker_ack(ack: Any, *, require_order_id: bool = True) -> str:
     """Strictly classify broker acknowledgement into accepted/rejected/unknown.
 
-    DELTA-001: Malformed, empty, None, or ambiguous responses NEVER count as
-    accepted; they return ``"unknown"`` so the order enters ``OrderStatus.UNKNOWN``
-    and requires mandatory reconciliation.
+    DELTA-001 / D-047: Malformed, empty, None, or ambiguous responses—including
+    accepted responses lacking an authoritative broker_order_id/order_id—NEVER
+    count as accepted; they return ``"unknown"`` so the order enters
+    ``OrderStatus.UNKNOWN`` and requires mandatory reconciliation.
     """
     if not isinstance(ack, dict) or not ack:
         return "unknown"
@@ -86,19 +103,26 @@ def _classify_broker_ack(ack: Any) -> str:
         return "rejected"
     if ack.get("rejected") is True:
         return "rejected"
+
+    def _has_order_id() -> bool:
+        if not require_order_id:
+            return True
+        bid = ack.get("broker_order_id") or ack.get("order_id")
+        return isinstance(bid, str) and bool(bid.strip())
+
     status = ack.get("status")
     if isinstance(status, str) and status.strip():
         norm = status.strip().lower()
         if norm in _REJECTED_ACK_STATUSES:
             return "rejected"
         if norm in _ACCEPTED_ACK_STATUSES:
-            return "accepted"
+            return "accepted" if _has_order_id() else "unknown"
         return "unknown"
     if ack.get("accepted") is True:
-        return "accepted"
+        return "accepted" if _has_order_id() else "unknown"
     ack_val = ack.get("ack")
     if ack_val is True or (isinstance(ack_val, str) and ack_val.strip().lower() in _ACCEPTED_ACK_STATUSES):
-        return "accepted"
+        return "accepted" if _has_order_id() else "unknown"
     return "unknown"
 
 
@@ -117,6 +141,8 @@ class OrderGateway:
     _pending_reconciliation: dict[str, Order] = field(default_factory=dict, repr=False)
     _submission_intents: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     _reserved_by_key: dict[str, Decimal] = field(default_factory=dict, repr=False)
+    _open_orders: dict[str, Order] = field(default_factory=dict, repr=False)
+    last_reconcile_metrics: dict[str, Any] = field(default_factory=dict, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
     def __post_init__(self) -> None:
@@ -157,13 +183,15 @@ class OrderGateway:
 
     def _load_pending(self) -> None:
         from core.domain.order import OrderSide, OrderType, TimeInForce
+        placeholders = ",".join("?" for _ in _NONTERMINAL_RECOVERABLE_STATUSES)
         with self._connect_store() as conn:
             rows = conn.execute(
-                "SELECT * FROM oms_gateway_intents WHERE status = ?",
-                (OrderStatus.UNKNOWN.value,),
+                f"SELECT * FROM oms_gateway_intents WHERE status IN ({placeholders})",
+                _NONTERMINAL_RECOVERABLE_STATUSES,
             ).fetchall()
         for row in rows:
             key = str(row["idempotency_key"])
+            st = OrderStatus(str(row["status"]))
             o = Order(
                 instrument_id=UUID(str(row["instrument_id"])),
                 side=OrderSide(str(row["side"])),
@@ -174,10 +202,13 @@ class OrderGateway:
                 stop_price=Decimal(str(row["stop_price"])) if row["stop_price"] else None,
                 order_id=UUID(str(row["order_id"])),
                 idempotency_key=key,
-                status=OrderStatus.UNKNOWN,
+                status=st,
             )
-            self._pending_reconciliation[key] = o
             self._submission_intents[key] = json.loads(str(row["intent_json"]))
+            if st in (OrderStatus.SUBMITTED, OrderStatus.UNKNOWN):
+                self._pending_reconciliation[key] = o
+            else:
+                self._open_orders[key] = o
             res = Decimal(str(row["reserved_notional"]))
             if res > 0:
                 self._reserved_by_key[key] = res
@@ -222,23 +253,49 @@ class OrderGateway:
         resolved_status: OrderStatus,
         *,
         broker_order_id: str | None = None,
+        filled_quantity: Decimal | None = None,
         now: datetime | None = None,
     ) -> Order:
-        """Resolve an OrderStatus.UNKNOWN order after broker reconciliation."""
+        """Resolve a pending SUBMITTED/UNKNOWN (or open) order with durable-first commit."""
         with self._lock:
-            if idempotency_key not in self._pending_reconciliation:
-                raise KeyError(f"no pending UNKNOWN order for idempotency_key={idempotency_key!r}")
+            if idempotency_key in self._pending_reconciliation:
+                pending = self._pending_reconciliation[idempotency_key]
+            elif idempotency_key in self._open_orders:
+                pending = self._open_orders[idempotency_key]
+            else:
+                raise KeyError(f"no pending or open order for idempotency_key={idempotency_key!r}")
             ts = now or datetime.now(timezone.utc)
-            pending = self._pending_reconciliation[idempotency_key]
             resolved = pending.transition(resolved_status, timestamp=ts)
-            self._pending_reconciliation.pop(idempotency_key, None)
-            self._reserved_by_key.pop(idempotency_key, None)
-            meta = self._submission_intents.setdefault(idempotency_key, {})
+            meta = dict(self._submission_intents.get(idempotency_key, {}))
             meta["resolved_status"] = resolved_status.value
             meta["resolved_ts"] = ts.isoformat()
             if broker_order_id:
                 meta["broker_order_id"] = broker_order_id
-            self._save_intent(resolved, meta, Decimal("0"), ts)
+            if filled_quantity is not None:
+                meta["filled_quantity"] = str(filled_quantity)
+
+            # D-037: Maintain reservation for non-terminal orders (adjusting for partial fills).
+            if resolved_status in _TERMINAL_ORDER_STATUSES:
+                new_reserved = Decimal("0")
+            elif filled_quantity is not None and "ref_price" in meta:
+                rem_qty = max(Decimal("0"), pending.quantity - filled_quantity)
+                new_reserved = rem_qty * Decimal(str(meta["ref_price"]))
+            else:
+                new_reserved = self._reserved_by_key.get(idempotency_key, Decimal("0"))
+
+            # D-039: Persist durably BEFORE mutating in-memory state.
+            self._save_intent(resolved, meta, new_reserved, ts)
+
+            self._submission_intents[idempotency_key] = meta
+            self._pending_reconciliation.pop(idempotency_key, None)
+            if resolved_status in _TERMINAL_ORDER_STATUSES or new_reserved <= 0:
+                self._reserved_by_key.pop(idempotency_key, None)
+            else:
+                self._reserved_by_key[idempotency_key] = new_reserved
+            if resolved_status in _TERMINAL_ORDER_STATUSES:
+                self._open_orders.pop(idempotency_key, None)
+            else:
+                self._open_orders[idempotency_key] = resolved
             self.audit_log.append({
                 "ts": ts.isoformat(),
                 "order_id": str(resolved.order_id),
@@ -249,34 +306,72 @@ class OrderGateway:
             })
             return resolved
 
+    def settle_order(
+        self,
+        idempotency_key: str,
+        final_status: OrderStatus = OrderStatus.FILLED,
+        *,
+        filled_quantity: Decimal | None = None,
+        now: datetime | None = None,
+    ) -> Order:
+        """Update or settle an open order (e.g., partial fill or terminal fill/cancel)."""
+        return self.reconcile(
+            idempotency_key, final_status, filled_quantity=filled_quantity, now=now
+        )
+
     def reconcile_open_orders(
         self,
         lookup_fn: Callable[[str, UUID], OrderStatus | str | tuple[OrderStatus | str, str | None] | None],
         *,
         now: datetime | None = None,
     ) -> dict[str, Order]:
-        """D-013 crash-recovery helper: poll broker state for all pending UNKNOWN orders."""
+        """D-038/D-040: Snapshot under lock, perform broker I/O outside lock, isolate failures."""
         with self._lock:
-            keys = list(self._pending_reconciliation.keys())
-            resolved_map: dict[str, Order] = {}
-            for key in keys:
-                pending = self._pending_reconciliation[key]
-                res = lookup_fn(key, pending.order_id)
+            snapshot = [
+                (key, order.order_id, order.status)
+                for key, order in self._pending_reconciliation.items()
+            ]
+        # Perform potentially slow/failing broker I/O OUTSIDE self._lock (D-038)
+        outcomes: list[tuple[str, OrderStatus, Any]] = []
+        errors: dict[str, str] = {}
+        for key, oid, snap_status in snapshot:
+            try:
+                res = lookup_fn(key, oid)
+                outcomes.append((key, snap_status, res))
+            except Exception as exc:
+                errors[key] = f"lookup_error: {exc}"
+
+        resolved_map: dict[str, Order] = {}
+        with self._lock:
+            for key, snap_status, res in outcomes:
                 if res is None:
                     continue
-                if isinstance(res, tuple):
-                    raw_status, broker_order_id = res
-                else:
-                    raw_status, broker_order_id = res, None
-                target_status = (
-                    raw_status
-                    if isinstance(raw_status, OrderStatus)
-                    else OrderStatus(str(raw_status).lower())
-                )
-                resolved_map[key] = self.reconcile(
-                    key, target_status, broker_order_id=broker_order_id, now=now
-                )
-            return resolved_map
+                current = self._pending_reconciliation.get(key)
+                if current is None or current.status != snap_status:
+                    errors[key] = "version_mismatch: order changed during reconciliation"
+                    continue
+                try:
+                    if isinstance(res, tuple):
+                        raw_status, broker_order_id = res
+                    else:
+                        raw_status, broker_order_id = res, None
+                    target_status = (
+                        raw_status
+                        if isinstance(raw_status, OrderStatus)
+                        else OrderStatus(str(raw_status).lower())
+                    )
+                    resolved_map[key] = self.reconcile(
+                        key, target_status, broker_order_id=broker_order_id, now=now
+                    )
+                except Exception as exc:
+                    errors[key] = f"transition_error: {exc}"
+            self.last_reconcile_metrics = {
+                "attempted": len(snapshot),
+                "resolved": len(resolved_map),
+                "failed": len(errors),
+                "errors": errors,
+            }
+        return resolved_map
 
     def submit(
         self,
@@ -497,33 +592,35 @@ class OrderGateway:
                 "instrument_id": str(submitted.instrument_id),
                 "side": submitted.side.value,
                 "quantity": str(submitted.quantity),
+                "ref_price": str(ref_price) if ref_price is not None else "0",
                 "submitted_ts": ts.isoformat(),
                 "risk_decision_id": decision.risk_decision_id,
             }
-            self._submission_intents[order.idempotency_key] = intent_meta
             reserve_amt = (
                 submitted.quantity * ref_price
                 if ref_price is not None and ref_price > 0
                 else Decimal("0")
             )
+            # D-039: Persist SUBMITTED intent BEFORE broker call & in-memory commit
+            self._save_intent(submitted, intent_meta, reserve_amt, ts)
+            self._submission_intents[order.idempotency_key] = intent_meta
             if reserve_amt > 0:
                 self._reserved_by_key[order.idempotency_key] = reserve_amt
-            self._save_intent(submitted, intent_meta, reserve_amt, ts)
             try:
                 ack = broker(submitted)
             except Exception as exc:  # fail closed: ambiguous unless confirmed rejected
                 if getattr(exc, "confirmed_rejected", False):
-                    self._reserved_by_key.pop(order.idempotency_key, None)
                     failed = submitted.transition(OrderStatus.FAILED, timestamp=ts)
                     self._save_intent(failed, intent_meta, Decimal("0"), ts)
+                    self._reserved_by_key.pop(order.idempotency_key, None)
                     entry["broker_ack"] = {"error": str(exc), "confirmed_rejected": True}
                     self.audit_log.append(entry)
                     return GatewayDecision(False, failed, ("broker_submit_failed",),
                                            decision.risk_decision_id, entry,
                                            submitted=False)
                 unknown = submitted.transition(OrderStatus.UNKNOWN, timestamp=ts)
-                self._pending_reconciliation[order.idempotency_key] = unknown
                 self._save_intent(unknown, intent_meta, reserve_amt, ts)
+                self._pending_reconciliation[order.idempotency_key] = unknown
                 entry["broker_ack"] = {"error": str(exc)}
                 entry["submitted"] = True
                 entry["reconciliation_required"] = True
@@ -533,9 +630,9 @@ class OrderGateway:
                                        submitted=True)
             ack_class = _classify_broker_ack(ack)
             if ack_class == "rejected":
-                self._reserved_by_key.pop(order.idempotency_key, None)
                 rejected = submitted.transition(OrderStatus.REJECTED, timestamp=ts)
                 self._save_intent(rejected, intent_meta, Decimal("0"), ts)
+                self._reserved_by_key.pop(order.idempotency_key, None)
                 entry["broker_ack"] = ack
                 self.audit_log.append(entry)
                 return GatewayDecision(False, rejected, ("broker_rejected",),
@@ -543,8 +640,8 @@ class OrderGateway:
                                        submitted=False)
             if ack_class == "unknown":
                 unknown = submitted.transition(OrderStatus.UNKNOWN, timestamp=ts)
-                self._pending_reconciliation[order.idempotency_key] = unknown
                 self._save_intent(unknown, intent_meta, reserve_amt, ts)
+                self._pending_reconciliation[order.idempotency_key] = unknown
                 entry["broker_ack"] = ack
                 entry["submitted"] = True
                 entry["reconciliation_required"] = True
@@ -552,9 +649,15 @@ class OrderGateway:
                 return GatewayDecision(False, unknown, ("broker_ack_ambiguous",),
                                        decision.risk_decision_id, entry,
                                        submitted=True)
-            self._reserved_by_key.pop(order.idempotency_key, None)
             acked = submitted.transition(OrderStatus.ACKNOWLEDGED, timestamp=ts)
-            self._save_intent(acked, intent_meta, Decimal("0"), ts)
+            # D-037: Keep reservation until terminal settlement unless ack is already FILLED.
+            ack_status_str = str(ack.get("status", "")).strip().lower()
+            if ack_status_str == "filled":
+                self._save_intent(acked, intent_meta, Decimal("0"), ts)
+                self._reserved_by_key.pop(order.idempotency_key, None)
+            else:
+                self._save_intent(acked, intent_meta, reserve_amt, ts)
+                self._open_orders[order.idempotency_key] = acked
             entry["broker_ack"] = ack
             entry["submitted"] = True
             self.audit_log.append(entry)

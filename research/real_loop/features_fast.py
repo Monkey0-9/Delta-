@@ -113,12 +113,14 @@ def compute_features_fast(frame: pd.DataFrame, symbol: str, data_hash: str,
     # Order mirrors features.py exactly: fillna(0) FIRST, then quantile+clip.
     for c in list(feat.columns):
         v = np.array(feat[c].to_numpy(dtype=np.float64), copy=True)
-        v[~np.isfinite(v)] = 0.0  # fillna(0) before causal quantile
-        s_v = pd.Series(v, index=feat.index)
+        # D-046: Do not replace NaN/Inf with 0.0 before causal quantile estimation.
+        v_clean = np.where(np.isfinite(v), v, np.nan)
+        s_v = pd.Series(v_clean, index=feat.index)
         lo_q = s_v.expanding(min_periods=20).quantile(0.01).to_numpy(dtype=np.float64)
         hi_q = s_v.expanding(min_periods=20).quantile(0.99).to_numpy(dtype=np.float64)
-        mask_q = np.isfinite(lo_q) & np.isfinite(hi_q)
-        v[mask_q] = np.clip(v[mask_q], lo_q[mask_q], hi_q[mask_q])
+        mask_q = np.isfinite(v_clean) & np.isfinite(lo_q) & np.isfinite(hi_q)
+        v_clean[mask_q] = np.clip(v_clean[mask_q], lo_q[mask_q], hi_q[mask_q])
+        v = np.where(np.isfinite(v_clean), v_clean, 0.0)
         m, _ = _R(v, 252, minp=20, ddof=0)
         _, s = _R(v, 252, minp=20, ddof=1)
         s[s == 0] = np.nan

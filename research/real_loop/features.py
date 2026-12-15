@@ -104,7 +104,7 @@ def _compute_features_pandas(frame: pd.DataFrame, symbol: str, data_hash: str,
     feat["ret_5d"] = (px / px.shift(5) - 1).shift(1)
     # normalize + winsorize cross-sectionally safe (per-symbol z over trailing 252)
     for c in list(feat.columns):
-        feat[c] = _winsorize(feat[c].fillna(0))
+        feat[c] = _winsorize(feat[c].replace([np.inf, -np.inf], np.nan)).fillna(0)
         mu = feat[c].rolling(252, min_periods=20).mean()
         sd = feat[c].rolling(252, min_periods=20).std().replace(0, np.nan)
         feat[c] = ((feat[c] - mu) / sd).fillna(0).clip(-4, 4)

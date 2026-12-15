@@ -385,6 +385,32 @@ class DeltaBridge:
                 f"{sym}:{last_close}:{high}:{low}:{vol}:{now_iso}".encode("utf-8")
             ).hexdigest()
 
+            # D-044 / D-045: Preserve actual bar observation timestamp and evaluate staleness
+            obs_ts_iso = now_iso
+            data_age_s: float | None = None
+            try:
+                last_idx = df.index[-1]
+                if hasattr(last_idx, "to_pydatetime"):
+                    obs_dt = last_idx.to_pydatetime()
+                elif isinstance(last_idx, datetime):
+                    obs_dt = last_idx
+                else:
+                    obs_dt = None
+                if obs_dt is not None:
+                    if obs_dt.tzinfo is None:
+                        obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+                    obs_ts_iso = obs_dt.astimezone(timezone.utc).isoformat()
+                    data_age_s = max(0.0, (datetime.now(timezone.utc) - obs_dt.astimezone(timezone.utc)).total_seconds())
+            except Exception:
+                data_age_s = None
+
+            if is_synthetic:
+                freshness_label = "SYNTHETIC"
+            elif data_age_s is not None and data_age_s <= 300.0 and prov_tier in ("TIER1", "TIER2"):
+                freshness_label = "REALTIME"
+            else:
+                freshness_label = "STALE"
+
             return {
                 "symbol": sym,
                 "price": last_close,
@@ -400,8 +426,10 @@ class DeltaBridge:
                 "synthetic": is_synthetic,
                 "provider": "SYNTHETIC_PIPELINE" if is_synthetic else prov_tier,
                 "as_of": now_iso,
+                "observation_ts": obs_ts_iso,
+                "data_age_s": round(data_age_s, 3) if data_age_s is not None else None,
                 "timezone": "UTC",
-                "freshness": "SYNTHETIC" if is_synthetic else ("REALTIME" if prov_tier in ("TIER1", "TIER2") else "STALE"),
+                "freshness": freshness_label,
                 "quality": "SYNTHETIC_DEMO" if is_synthetic else "VERIFIED_BARS",
                 "source_hash": source_hash,
                 "rsi": round(features.rsi, 2),
@@ -505,11 +533,8 @@ class DeltaBridge:
         """Wire order cancellation directly to canonical OMS & broker."""
         expected = os.environ.get("DELTA_UNLOCK_TOKEN", "")
         from delta_os.safety import _tokens_match
-        if expected:
-            is_auth = bool(token and _tokens_match(token, expected))
-        else:
-            is_auth = role is not None and str(role).lower() in ("risk_officer", "admin", "operator")
-        if not is_auth and (expected or role is not None):
+        is_auth = bool(expected and token and _tokens_match(token, expected))
+        if not is_auth:
             return {
                 "status": "DENIED",
                 "cancelled": False,

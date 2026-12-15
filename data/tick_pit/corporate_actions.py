@@ -148,13 +148,19 @@ class CorporateActionHandler:
                                price: float,
                                symbol: str,
                                as_of: datetime,
-                               price_date: Optional[date] = None) -> Tuple[float, Optional[CorporateAction]]:
+                               price_date: Optional[date] = None,
+                               *,
+                               allow_unbounded: bool = False) -> Tuple[float, Optional[CorporateAction]]:
         """
         Adjust historical price for all cumulative stock splits up to `as_of`.
 
-        If `price_date` is provided, only splits with `price_date < ex_date <= as_of_date`
-        are applied.
+        D-041: Requires `price_date` (observation date of `price`) unless
+        `allow_unbounded=True` is explicitly passed.
         """
+        if price_date is None and not allow_unbounded:
+            raise ValueError(
+                "price_date is required for split adjustment (pass allow_unbounded=True to override)"
+            )
         as_of_date = as_of.date()
 
         actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
@@ -182,10 +188,16 @@ class CorporateActionHandler:
                                 volume: float,
                                 symbol: str,
                                 as_of: datetime,
-                                price_date: Optional[date] = None) -> Tuple[float, Optional[CorporateAction]]:
+                                price_date: Optional[date] = None,
+                                *,
+                                allow_unbounded: bool = False) -> Tuple[float, Optional[CorporateAction]]:
         """
         Adjust historical volume for all cumulative stock splits up to `as_of`.
         """
+        if price_date is None and not allow_unbounded:
+            raise ValueError(
+                "price_date is required for split adjustment (pass allow_unbounded=True to override)"
+            )
         as_of_date = as_of.date()
 
         actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
@@ -291,20 +303,16 @@ class CorporateActionHandler:
     def create_pit_adjusted_price(self,
                                    original_price: float,
                                    symbol: str,
-                                   as_of: datetime) -> Dict:
+                                   as_of: datetime,
+                                   price_date: Optional[date] = None) -> Dict:
         """
         Create PIT-adjusted price with full adjustment tracking.
-        
-        Args:
-            original_price: Original price
-            symbol: Symbol
-            as_of: As-of timestamp
-            
-        Returns:
-            Dictionary with adjustment details
         """
         # Adjust for splits
-        adjusted_price, split_action = self.adjust_price_for_split(original_price, symbol, as_of)
+        adjusted_price, split_action = self.adjust_price_for_split(
+            original_price, symbol, as_of, price_date=price_date,
+            allow_unbounded=(price_date is None),
+        )
         
         # Get dividend adjustment
         dividend = self.get_dividend_adjustment(symbol, as_of)

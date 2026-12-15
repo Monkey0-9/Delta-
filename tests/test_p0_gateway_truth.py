@@ -47,7 +47,7 @@ def test_approval_without_broker_is_not_a_submission():
 
 def test_broker_ack_advances_to_acknowledged():
     d = _gw().submit(_order(), ref_price=Decimal("100"), authorized=True,
-                     role="risk_officer", broker=lambda o: {"ack": "ok"}, **_SNAP)
+                     role="risk_officer", broker=lambda o: {"ack": "ok", "broker_order_id": "BRK-1"}, **_SNAP)
     assert d.approved is True
     assert d.submitted is True
     assert d.order.status == OrderStatus.ACKNOWLEDGED

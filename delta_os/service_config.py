@@ -211,10 +211,7 @@ def set_value(
             if cast_val > current_max_dd:
                 valid_token = os.environ.get("DELTA_UNLOCK_TOKEN", "")
                 from delta_os.safety import _tokens_match
-                if valid_token:
-                    is_auth = bool(auth_token and _tokens_match(auth_token, valid_token))
-                else:
-                    is_auth = bool(role and str(getattr(role, "name", role)).upper() in ("RISK_OFFICER", "ADMIN"))
+                is_auth = bool(valid_token and auth_token and _tokens_match(auth_token, valid_token))
 
                 if not is_auth:
                     return (

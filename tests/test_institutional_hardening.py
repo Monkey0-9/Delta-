@@ -69,7 +69,7 @@ def test_gateway_broker_exception_fails_closed():
     assert d.audit_entry.get("reconciliation_required") is True
     # Retries with same idempotency_key are blocked until reconciled
     d_retry = gw.submit(o, ref_price=Decimal("100"), authorized=True,
-                        role="risk_officer", broker=lambda x: {"ack": "ok"}, **_SNAP)
+                        role="risk_officer", broker=lambda x: {"ack": "ok", "broker_order_id": "BRK-1"}, **_SNAP)
     assert not d_retry.approved
     assert "idempotency_reconciliation_required" in d_retry.reasons
     resolved = gw.reconcile(o.idempotency_key, OrderStatus.ACKNOWLEDGED, broker_order_id="BRK-1")
@@ -81,10 +81,10 @@ def test_gateway_approved_reaches_submitted():
     gw = OrderGateway(firewall=RiskFirewall())
     d = gw.submit(_order(), ref_price=Decimal("100"), authorized=True,
                   role="risk_officer",
-                  broker=lambda o: {"ack": "ok"}, **_SNAP)
+                  broker=lambda o: {"ack": "ok", "broker_order_id": "BRK-1"}, **_SNAP)
     assert d.approved and d.order.status == OrderStatus.ACKNOWLEDGED
     assert d.submitted is True
-    assert d.audit_entry["broker_ack"] == {"ack": "ok"}
+    assert d.audit_entry["broker_ack"] == {"ack": "ok", "broker_order_id": "BRK-1"}
 
 
 def test_canonical_to_legacy_mapping_rejects_unsafe():

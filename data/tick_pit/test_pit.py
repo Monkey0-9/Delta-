@@ -311,7 +311,9 @@ def test_corporate_actions():
     original_price = 200.0
     as_of = datetime(2024, 2, 2, tzinfo=timezone.utc)
     
-    adjusted_price, applied_action = handler.adjust_price_for_split(original_price, "AAPL", as_of)
+    adjusted_price, applied_action = handler.adjust_price_for_split(
+        original_price, "AAPL", as_of, price_date=date(2024, 1, 15)
+    )
     
     print(f"Original price: {original_price}")
     print(f"Adjusted price: {adjusted_price}")
