@@ -12,10 +12,11 @@ This implements institutional-grade corporate action management:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone, date
+from datetime import datetime, timezone, date, timedelta
 from enum import Enum
 from typing import Dict, List, Optional, Set, Tuple
 import hashlib
+import math
 
 
 class ActionType(Enum):
@@ -105,6 +106,20 @@ class CorporateActionHandler:
         Args:
             action: Corporate action to add
         """
+        if not action.action_id.strip() or not action.symbol.strip():
+            raise ValueError("action identity and symbol are required")
+        if action.action_type in (ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT):
+            if action.split_ratio is None or not math.isfinite(action.split_ratio) or action.split_ratio <= 0:
+                raise ValueError("split ratio must be finite and positive")
+        if action.dividend_amount is not None and (
+            not math.isfinite(action.dividend_amount) or action.dividend_amount < 0
+        ):
+            raise ValueError("dividend amount must be finite and nonnegative")
+        previous = self.actions.get(action.action_id)
+        if previous is not None:
+            if previous != action:
+                raise ValueError(f"corporate action identity conflict: {action.action_id}")
+            return  # Exact duplicate delivery must not compound adjustments.
         self.actions[action.action_id] = action
         
         if action.symbol not in self.symbol_actions:
@@ -132,7 +147,7 @@ class CorporateActionHandler:
         actions = self.symbol_actions[symbol]
         
         if start_date is None and end_date is None:
-            return actions
+            return list(actions)
         
         filtered = []
         for action in actions:
@@ -144,6 +159,18 @@ class CorporateActionHandler:
         
         return filtered
     
+    def _available_actions(self, symbol: str, as_of: datetime) -> List[CorporateAction]:
+        if as_of.tzinfo is None or as_of.utcoffset() is None:
+            raise ValueError("as_of must have an explicit timezone")
+        decision = as_of.astimezone(timezone.utc)
+        # Date-only publication cannot prove intraday availability. Conservatively
+        # expose the event from the following UTC midnight.
+        return [
+            action for action in self.get_actions_for_symbol(symbol, end_date=decision.date())
+            if datetime.combine(action.announcement_date + timedelta(days=1),
+                                datetime.min.time(), tzinfo=timezone.utc) <= decision
+        ]
+
     def adjust_price_for_split(self,
                                price: float,
                                symbol: str,
@@ -162,8 +189,10 @@ class CorporateActionHandler:
                 "price_date is required for split adjustment (pass allow_unbounded=True to override)"
             )
         as_of_date = as_of.date()
+        if price_date is not None and price_date > as_of_date:
+            raise ValueError("price_date cannot be after as_of")
 
-        actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
+        actions = self._available_actions(symbol, as_of)
         splits = [
             a for a in actions
             if a.action_type in (ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT)
@@ -199,8 +228,10 @@ class CorporateActionHandler:
                 "price_date is required for split adjustment (pass allow_unbounded=True to override)"
             )
         as_of_date = as_of.date()
+        if price_date is not None and price_date > as_of_date:
+            raise ValueError("price_date cannot be after as_of")
 
-        actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
+        actions = self._available_actions(symbol, as_of)
         splits = [
             a for a in actions
             if a.action_type in (ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT)
@@ -223,7 +254,8 @@ class CorporateActionHandler:
     
     def get_dividend_adjustment(self,
                                symbol: str,
-                               as_of: datetime) -> float:
+                               as_of: datetime,
+                               price_date: Optional[date] = None) -> float:
         """
         Get dividend adjustment for symbol.
         
@@ -237,8 +269,9 @@ class CorporateActionHandler:
         as_of_date = as_of.date()
         
         # Get relevant dividends
-        actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
-        dividends = [a for a in actions if a.action_type in [ActionType.CASH_DIVIDEND, ActionType.STOCK_DIVIDEND]]
+        actions = self._available_actions(symbol, as_of)
+        dividends = [a for a in actions if a.action_type == ActionType.CASH_DIVIDEND
+                     and (price_date is None or a.ex_date > price_date)]
         
         total_dividend = sum(d.dividend_amount or 0 for d in dividends)
         
@@ -260,7 +293,7 @@ class CorporateActionHandler:
         as_of_date = as_of.date()
         
         # Get relevant symbol changes
-        actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
+        actions = self._available_actions(symbol, as_of)
         symbol_changes = [a for a in actions if a.action_type == ActionType.SYMBOL_CHANGE]
         
         if not symbol_changes:
@@ -317,7 +350,7 @@ class CorporateActionHandler:
         )
         
         # Get dividend adjustment
-        dividend = self.get_dividend_adjustment(symbol, as_of)
+        dividend = self.get_dividend_adjustment(symbol, as_of, price_date=price_date)
         
         # Resolve symbol
         resolved_symbol = self.resolve_symbol(symbol, as_of)

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import secrets
 import sys
@@ -363,19 +364,9 @@ class DeltaBridge:
             features = self.pipeline.extract_features(sym, df)
             regime = self.pipeline.detect_regime(features)
 
-            # Generate dynamic L2 depth book around mid-price
-            tick_size = 0.01
-            spread = max(0.01, round(last_close * 0.0002, 2))
-            half_spread = spread / 2.0
-            bids = []
-            asks = []
-            for i in range(5):
-                bid_px = round(last_close - half_spread - (i * tick_size * 2), 2)
-                ask_px = round(last_close + half_spread + (i * tick_size * 2), 2)
-                size_bid = int(100 * (i + 1) * 1.5)
-                size_ask = int(100 * (i + 1) * 1.5)
-                bids.append({"price": bid_px, "size": size_bid, "count": 2 + i})
-                asks.append({"price": ask_px, "size": size_ask, "count": 2 + i})
+            # OHLCV bars contain no order-book observations.
+            bids: list[dict[str, Any]] = []
+            asks: list[dict[str, Any]] = []
 
             now_dt = datetime.now(timezone.utc)
             now_iso = now_dt.isoformat()
@@ -400,8 +391,8 @@ class DeltaBridge:
                 else:
                     obs_dt = None
                 if obs_dt is not None:
-                    if obs_dt.tzinfo is None:
-                        obs_dt = obs_dt.replace(tzinfo=timezone.utc)
+                    if obs_dt.tzinfo is None or obs_dt.utcoffset() is None:
+                        raise ValueError("observation timestamp timezone is unknown")
                     obs_utc = obs_dt.astimezone(timezone.utc)
                     obs_ts_iso = obs_utc.isoformat()
                     data_age_s = (now_dt - obs_utc).total_seconds()
@@ -411,20 +402,25 @@ class DeltaBridge:
 
             # D-057: Deterministic content fingerprint excluding request wall-clock time
             source_hash = hashlib.sha256(
-                f"{sym}:{obs_ts_iso or 'UNKNOWN'}:{last_close}:{high}:{low}:{vol}".encode("utf-8")
+                f"{sym}:{prov_tier}:{is_synthetic}:{obs_ts_iso or 'UNKNOWN'}:{last_close}:{high}:{low}:{vol}".encode("utf-8")
             ).hexdigest()
 
             # D-054: Strategy/firewall-configured freshness threshold (not hardcoded 300s)
             ttl = stale_ttl_s
             if ttl is None:
                 fw = getattr(self.term, "_firewall", None)
-                ttl = float(fw.limits.stale_data_ttl_s) if fw is not None else 5.0
+                ttl = fw.limits.stale_data_ttl_s if fw is not None else 5.0
+            if isinstance(ttl, bool):
+                raise ValueError("freshness TTL must be finite and positive")
+            ttl = float(ttl)
+            if not math.isfinite(ttl) or ttl <= 0:
+                raise ValueError("freshness TTL must be finite and positive")
 
             if is_synthetic:
                 freshness_label = "SYNTHETIC"
             elif obs_ts_iso is None or data_age_s is None:
                 freshness_label = "UNKNOWN_TIMESTAMP"
-            elif data_age_s < -1.0:
+            elif data_age_s < 0.0:
                 freshness_label = "FUTURE_TIMESTAMP_INVALID"
             elif data_age_s <= ttl and prov_tier in ("TIER1", "TIER2"):
                 freshness_label = "REALTIME"
@@ -450,7 +446,7 @@ class DeltaBridge:
                 "data_age_s": round(data_age_s, 3) if data_age_s is not None else None,
                 "timezone": "UTC",
                 "freshness": freshness_label,
-                "quality": "SYNTHETIC_DEMO" if is_synthetic else "VERIFIED_BARS",
+                "quality": "SYNTHETIC_DEMO" if is_synthetic else "PROVIDER_BARS",
                 "source_hash": source_hash,
                 "rsi": round(features.rsi, 2),
                 "macd": round(features.macd, 3),
@@ -465,7 +461,9 @@ class DeltaBridge:
                 # Display must badge this as SYNTHETIC provenance.
                 "depth_bids": bids,
                 "depth_asks": asks,
-                "depth_provenance": "SYNTHETIC_DEMO",
+                "depth_provenance": "UNAVAILABLE",
+                "depth_status": "UNAVAILABLE",
+                "depth_reason": "OHLCV source supplies no order-book observations",
             }
         except Exception as exc:
             return {

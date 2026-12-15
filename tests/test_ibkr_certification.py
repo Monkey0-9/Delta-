@@ -71,7 +71,7 @@ def test_ibkr_order_submission(mock_post, monkeypatch):
 
     client = IBKRClientPortalAdapter(host="https://localhost:5000", account_id="U1234567",
                                       kill_board=KillSwitchBoard())
-    res = client.submit("AAPL", "BUY", 50.0, 150.0, idempotency_key="KEY-123")
+    res = client.submit("AAPL", "BUY", 50.0, 150.0, idempotency_key="KEY-123", data_age_s=0.0)
     assert res["order_id"] == "1001"
     assert res["status"] == "Submitted"
     assert res["broker"] == "ibkr"
@@ -118,6 +118,7 @@ def test_ibkr_order_submission_with_reply_confirmation(mock_post, monkeypatch):
         currency="USD",
         sec_type="STK",
         idempotency_key="KEY-CONFIRM-1",
+        data_age_s=0.0,
     )
     assert res["order_id"] == "1002"
     assert res["status"] == "PreSubmitted"

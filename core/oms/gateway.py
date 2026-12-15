@@ -24,7 +24,9 @@ states; standard OMS/EMS separation (order management vs execution).
 """
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+import math
+import queue
+import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -146,6 +148,7 @@ class OrderGateway:
     _state_versions: dict[str, int] = field(default_factory=dict, repr=False)
     last_reconcile_metrics: dict[str, Any] = field(default_factory=dict, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
+    _lookup_slots: threading.BoundedSemaphore = field(default_factory=lambda: threading.BoundedSemaphore(4), repr=False)
 
     def __post_init__(self) -> None:
         if self.persist_path is not None:
@@ -234,6 +237,8 @@ class OrderGateway:
         ts: datetime,
         *,
         expected_version: int | None = None,
+        reservation_ceiling: Decimal | None = None,
+        claim_new: bool = False,
     ) -> int:
         next_ver = self._state_versions.get(order.idempotency_key, 0) + 1
         if expected_version is not None and self._state_versions.get(order.idempotency_key, 0) != expected_version:
@@ -249,6 +254,16 @@ class OrderGateway:
                     "SELECT state_version FROM oms_gateway_intents WHERE idempotency_key = ?",
                     (order.idempotency_key,),
                 ).fetchone()
+                if claim_new and row is not None:
+                    raise ValueError("durable_duplicate_idempotency_key")
+                if reservation_ceiling is not None:
+                    amounts = conn.execute(
+                        "SELECT reserved_notional FROM oms_gateway_intents WHERE idempotency_key != ?",
+                        (order.idempotency_key,),
+                    ).fetchall()
+                    total = sum((Decimal(r["reserved_notional"]) for r in amounts), Decimal("0"))
+                    if not total.is_finite() or total < 0 or total + reserved > reservation_ceiling:
+                        raise ValueError("shared_reservation_limit_breach")
                 durable_version = int(row["state_version"]) if row is not None else 0
                 if durable_version != next_ver - 1:
                     raise ValueError(
@@ -306,7 +321,18 @@ class OrderGateway:
             else:
                 raise KeyError(f"no pending or open order for idempotency_key={idempotency_key!r}")
             ts = now or datetime.now(timezone.utc)
-            resolved = pending.transition(resolved_status, timestamp=ts)
+            # Reconciliation observes authoritative broker state, including events
+            # missed during a crash. Ordinary Order.transition remains strict.
+            if resolved_status == pending.status:
+                resolved = replace(pending, updated_at=ts)
+            elif pending.status == OrderStatus.SUBMITTED and resolved_status in (
+                OrderStatus.FILLED, OrderStatus.PARTIALLY_FILLED, OrderStatus.CANCELLED, OrderStatus.EXPIRED
+            ):
+                resolved = pending.transition(OrderStatus.UNKNOWN, timestamp=ts).transition(resolved_status, timestamp=ts)
+            elif pending.status in (OrderStatus.ACKNOWLEDGED, OrderStatus.PARTIALLY_FILLED) and resolved_status == OrderStatus.CANCELLED:
+                resolved = pending.transition(OrderStatus.CANCEL_PENDING, timestamp=ts).transition(resolved_status, timestamp=ts)
+            else:
+                resolved = pending.transition(resolved_status, timestamp=ts)
             meta = dict(self._submission_intents.get(idempotency_key, {}))
             if filled_quantity is not None:
                 if not filled_quantity.is_finite() or filled_quantity < 0:
@@ -397,21 +423,57 @@ class OrderGateway:
 
         outcomes: list[tuple[str, int, Any]] = []
         errors: dict[str, str] = {}
-        if snapshot:
-            workers = max(1, min(int(max_workers), len(snapshot)))
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                fut_map = {
-                    pool.submit(lookup_fn, key, oid): (key, snap_ver)
-                    for key, oid, snap_ver in snapshot
-                }
-                for fut, (key, snap_ver) in fut_map.items():
-                    try:
-                        res = fut.result(timeout=timeout_s)
-                        outcomes.append((key, snap_ver, res))
-                    except FuturesTimeoutError:
-                        errors[key] = f"lookup_timeout: exceeded {timeout_s}s"
-                    except Exception as exc:
-                        errors[key] = f"lookup_error: {exc}"
+        if not math.isfinite(timeout_s) or timeout_s <= 0 or not isinstance(max_workers, int) or max_workers <= 0:
+            raise ValueError("positive finite timeout_s and positive integer max_workers required")
+        # Fixed per-gateway capacity persists across calls. A hung adapter consumes
+        # a slot until it returns; repeated calls cannot leak unbounded workers.
+        # Daemon workers never commit results themselves, so late responses are ignored.
+        completed = queue.Queue()
+        deadline = time.monotonic() + timeout_s
+        active = 0
+        pending = iter(snapshot)
+        workers = min(max_workers, 4)
+        def lookup(key, oid, version):
+            try:
+                completed.put((key, version, lookup_fn(key, oid), None))
+            except Exception as exc:
+                completed.put((key, version, None, f"lookup_error: {exc}"))
+            finally:
+                self._lookup_slots.release()
+        exhausted = False
+        while not exhausted or active:
+            while active < workers and not exhausted:
+                try:
+                    key, oid, version = next(pending)
+                except StopIteration:
+                    exhausted = True
+                    break
+                if not self._lookup_slots.acquire(blocking=False):
+                    errors[key] = "lookup_capacity_exhausted"
+                    continue
+                try:
+                    threading.Thread(target=lookup, args=(key, oid, version), daemon=True,
+                                     name="oms-reconcile").start()
+                    active += 1
+                except Exception:
+                    self._lookup_slots.release()
+                    raise
+            remaining = deadline - time.monotonic()
+            if not active or remaining <= 0:
+                break
+            try:
+                key, version, result, error = completed.get(timeout=remaining)
+            except queue.Empty:
+                break
+            active -= 1
+            if error:
+                errors[key] = error
+            else:
+                outcomes.append((key, version, result))
+        accounted = {key for key, _, _ in outcomes} | errors.keys()
+        for key, _, _ in snapshot:
+            if key not in accounted:
+                errors[key] = f"lookup_timeout: exceeded {timeout_s}s"
 
         resolved_map: dict[str, Order] = {}
         with self._lock:
@@ -674,7 +736,20 @@ class OrderGateway:
                 else Decimal("0")
             )
             # D-039: Persist SUBMITTED intent BEFORE broker call & in-memory commit
-            self._save_intent(submitted, intent_meta, reserve_amt, ts)
+            ceiling = self.firewall.limits.max_gross_exposure
+            if portfolio_equity is not None:
+                ceiling = min(ceiling, portfolio_equity * self.firewall.limits.max_leverage)
+            ceiling -= portfolio_gross if portfolio_gross is not None else Decimal("0")
+            try:
+                self._save_intent(submitted, intent_meta, reserve_amt, ts,
+                                  reservation_ceiling=ceiling, claim_new=True)
+            except ValueError as exc:
+                if str(exc) not in ("durable_duplicate_idempotency_key", "shared_reservation_limit_breach"):
+                    raise
+                entry.update(verdict="block", reasons=[str(exc)], broker_ack=None)
+                self.audit_log.append(entry)
+                return GatewayDecision(False, o2, (str(exc),), decision.risk_decision_id, entry)
+
             self._submission_intents[order.idempotency_key] = intent_meta
             if reserve_amt > 0:
                 self._reserved_by_key[order.idempotency_key] = reserve_amt

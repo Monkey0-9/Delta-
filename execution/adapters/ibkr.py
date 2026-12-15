@@ -197,9 +197,16 @@ class IBKRClientPortalAdapter:
         currency: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Submit order to IBKR Gateway API with explicit routing, order type, and contract resolution."""
+        import math
         import httpx
 
         self._preflight("submit", data_age_s=data_age_s)
+        if data_age_s is None or not math.isfinite(data_age_s) or data_age_s < 0:
+            raise IBKRError(f"IBKR submit refused: missing or invalid data_age_s={data_age_s!r}")
+        if not math.isfinite(quantity) or quantity <= 0:
+            raise IBKRError(f"IBKR submit refused: non-positive or non-finite quantity={quantity!r}")
+        if not isinstance(idempotency_key, str) or not idempotency_key.strip():
+            raise IBKRError("IBKR submit refused: idempotency_key is required")
         if not self.account_id:
             raise IBKRError("account_id not configured for order submission.")
 

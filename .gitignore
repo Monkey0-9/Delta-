@@ -102,6 +102,9 @@ cpp/*.dll
 cpp/*.exe
 cpp/build/
 py-yfinance/
+audit_*.txt
+.audit-*.py
+*_tmp.py
 # Legacy plan archive is tracked; other archive/ scratch stays ignored
 archive/*
 !archive/legacy_plans/

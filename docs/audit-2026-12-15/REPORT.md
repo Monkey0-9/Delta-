@@ -35,3 +35,7 @@ Private paper beta: NOT VERIFIED.
 Live execution: NO-GO.
 Institutional low latency: NOT VERIFIED.
 No live configuration was enabled. Universal live-disable enforcement has not been independently verified. Top-1-percent status is not established.
+
+Full Python attempt was interrupted after several minutes without a collection/test summary (exit 1). Full suite NOT VERIFIED; audit_python_full.txt may be empty. Targeted tests and Rust results above completed independently.
+
+Concurrent workspace activity committed the audit files as 0de01518 during this session. This audit did not issue that commit. Its message claims D-048 through D-057 resolved; the open findings above remain and that claim is not certified by this review.

@@ -21,8 +21,8 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 
-OPT_VERSION = "opt-v3"
-RISK_VERSION = "risk-v3"
+OPT_VERSION = "opt-v4-validated"
+RISK_VERSION = "risk-v4-validated"
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,6 +40,13 @@ def _cap(w: np.ndarray, max_weight: float) -> np.ndarray:
     after normalization, eliminating weight re-inflation bugs.
     Accelerated via native Rust kernel with Python/NumPy fallback.
     """
+    w = np.asarray(w, dtype=float)
+    if w.ndim != 1 or not np.all(np.isfinite(w)):
+        raise ValueError("weights must be a finite vector")
+    if not np.isfinite(max_weight) or not 0 < max_weight <= 1:
+        raise ValueError("max_weight must be finite and in (0, 1]")
+    # Gradient steps may leave the feasible region; normalize only finite values.
+    w = np.clip(w, 0.0, None)
     try:
         from native import accel as _acc
         return _acc.simplex_cap(w, max_weight)
@@ -115,6 +122,8 @@ def _erc_weights(cov: pd.DataFrame, max_iter: int = 500, tol: float = 1e-8) -> n
 
 def _hrp_weights(cov: pd.DataFrame) -> np.ndarray:
     """Lopez de Prado HRP: quasi-diagonalization on single-linkage order."""
+    if len(cov) == 1:
+        return np.ones(1)
     from scipy.cluster.hierarchy import linkage
     from scipy.spatial.distance import squareform
 
@@ -185,7 +194,20 @@ def optimize(weights_hint: dict[str, float], cov: pd.DataFrame,
     """Long-only optimizers on the PIT covariance (all paths implemented)."""
     syms = list(cov.columns)
     n = len(syms)
-    vols = np.sqrt(np.diag(cov.values).clip(min=1e-12))
+    if n == 0 or cov.shape != (n, n) or not cov.index.equals(cov.columns) or not cov.columns.is_unique:
+        raise ValueError("covariance must have matching unique row and column labels")
+    sigma = cov.to_numpy(dtype=float)
+    if not np.all(np.isfinite(sigma)) or not np.allclose(sigma, sigma.T, rtol=1e-10, atol=1e-12):
+        raise ValueError("covariance must be finite and symmetric")
+    if np.linalg.eigvalsh(sigma).min() < -1e-10:
+        raise ValueError("covariance must be positive semidefinite")
+    if not np.isfinite(max_weight) or not 0 < max_weight <= 1:
+        raise ValueError("max_weight must be finite and in (0, 1]")
+    if not np.all(np.isfinite([(er if er is not None else weights_hint).get(k, 0.0) for k in syms])):
+        raise ValueError("expected returns must be finite")
+    if n * max_weight < 1.0 - 1e-9 and not allow_cash_residual:
+        raise ValueError("Infeasible weight cap")
+    vols = np.sqrt(np.diag(sigma).clip(min=1e-12))
     er_v = np.array([(er or weights_hint).get(s, 0.0) for s in syms], dtype=float)
     m = (method or "").lower()
     if m in ("min_variance", "minimum_variance"):
@@ -263,9 +285,14 @@ def optimize(weights_hint: dict[str, float], cov: pd.DataFrame,
         w = _cap(np.asarray(w, dtype=float), max_weight)
     ev = float(np.sqrt(max(float(w @ cov.values @ w), 0.0)))
     er_p = float(sum((er or weights_hint).get(s, 0.0) * float(wi) for s, wi in zip(syms, w)))
-    out_weights = {s: round(float(wi), 5) for s, wi in zip(syms, w)}
+    if not np.all(np.isfinite(w)) or np.any(w < 0) or np.any(w > max_weight + 1e-12):
+        raise ValueError("optimizer produced invalid or out-of-policy weights")
+    if not np.isclose(float(w.sum()) + cash_weight, 1.0, atol=1e-9, rtol=0):
+        raise ValueError("optimizer weights do not conserve capital")
+    # Rounding belongs in display formatting: it can violate hard weight caps.
+    out_weights = {s: float(wi) for s, wi in zip(syms, w)}
     if cash_weight > 1e-9:
-        out_weights["CASH"] = round(float(cash_weight), 5)
+        out_weights["CASH"] = float(cash_weight)
     return TargetPortfolio(out_weights, label, round(er_p, 5), round(ev, 5))
 
 
@@ -289,19 +316,35 @@ def evaluate_risk(weights: dict[str, float], rets: pd.DataFrame,
                   max_var_pct: float = 0.05,
                   adv: dict[str, float] | None = None) -> RiskReport:
     """Historical + parametric VaR, liquidity-adjusted VaR, beta, authentic stress."""
+    if rets.empty or not rets.columns.is_unique:
+        raise ValueError("risk requires nonempty returns with unique instruments")
+    values = rets.to_numpy(dtype=float)
+    if not np.all(np.isfinite(values)) or not np.all(np.isfinite(list(weights.values()))):
+        raise ValueError("risk requires finite weights and observed returns")
+    missing = [k for k, v in weights.items() if v != 0 and k != "CASH" and k not in rets.columns]
+    if missing:
+        raise ValueError(f"missing return observations for positions: {missing}")
+    if not np.isfinite(capital) or capital <= 0:
+        raise ValueError("capital must be finite and positive")
+    if not all(np.isfinite(x) and x >= 0 for x in (max_dd, max_hhi, max_var_pct)):
+        raise ValueError("risk limits must be finite and nonnegative")
+    if adv is not None and not all(np.isfinite(v) and v > 0 for v in adv.values()):
+        raise ValueError("ADV must be finite and positive")
     w = np.array([weights.get(s, 0.0) for s in rets.columns])
-    port = rets.fillna(0).values @ w
+    port = values @ w
+    if not np.all(np.isfinite(port)) or np.any(port < -1):
+        raise ValueError("portfolio returns are invalid for the equity model")
     if len(port):
-        var = float(-np.quantile(port, 0.05) * capital)
+        var = float(max(0.0, -np.quantile(port, 0.05)) * capital)
         tail = port[port <= np.quantile(port, 0.05)]
-        cvar = float(-tail.mean() * capital) if len(tail) else var
+        cvar = float(max(0.0, -tail.mean()) * capital) if len(tail) else var
         mu, sd = float(port.mean()), float(port.std())
         var_p = float(max(-(mu - 1.645 * sd), 0.0) * capital)
-        cum = (1 + pd.Series(port)).cumprod()
-        dd = float(((cum / cum.cummax()) - 1).min())
+        cum = np.concatenate(([1.0], np.cumprod(1 + port)))
+        dd = float((cum / np.maximum.accumulate(cum) - 1).min())
         # market beta vs equal-weight market proxy
-        mkt = rets.fillna(0).values.mean(axis=1)
-        beta = float(np.cov(port, mkt)[0, 1] / (np.var(mkt) or 1e-12)) if len(port) > 5 else 1.0
+        mkt = values.mean(axis=1)
+        beta = float(np.cov(port, mkt, ddof=0)[0, 1] / (np.var(mkt) or 1e-12)) if len(port) > 5 else 1.0
         # liquidity-adjusted VaR: spread cost of 1-day liquidation at participation
         spread_cost = 0.0
         if adv:
@@ -338,12 +381,20 @@ def evaluate_risk(weights: dict[str, float], rets: pd.DataFrame,
 
 def pre_trade_check(symbol: str, weight: float, risk: RiskReport,
                     max_order_notional: float, price: float,
-                    max_position_pct: float = 0.25) -> tuple[bool, str]:
+                    max_position_pct: float = 0.25, *,
+                    capital: float = 1_000_000.0) -> tuple[bool, str]:
+    inputs = (weight, max_order_notional, price, max_position_pct, capital)
+    if not all(np.isfinite(x) for x in inputs) or min(max_order_notional, price, capital) <= 0 or max_position_pct < 0:
+        return False, "BLOCKED invalid pre-trade inputs"
+    metrics = (risk.var95, risk.cvar95, risk.var95_param, risk.lavar95,
+               risk.beta_mkt, risk.max_drawdown, risk.concentration_hhi)
+    if not all(np.isfinite(x) for x in metrics):
+        return False, "BLOCKED invalid risk metrics"
     if risk.kill_switch:
         return False, f"BLOCKED by kill switch: {'; '.join(risk.kill_reasons)}"
-    if weight > max_position_pct:
+    if abs(weight) > max_position_pct:
         return False, f"BLOCKED concentration: {symbol} {weight:.2%} > {max_position_pct:.0%}"
-    notional = abs(weight) * 1_000_000
+    notional = abs(weight) * capital
     if notional > max_order_notional:
         return False, f"BLOCKED order cap: {notional:,.0f} > {max_order_notional:,.0f}"
     return True, "PASS pre-trade controls"

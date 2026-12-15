@@ -329,5 +329,7 @@ def test_tui_bridge_json_rpc_schema_parity():
     assert "bb_upper" in q and isinstance(q["bb_upper"], (int, float))
     assert "vwap" in q and isinstance(q["vwap"], (int, float))
     assert "regime" in q and isinstance(q["regime"], str)
-    assert "depth_bids" in q and len(q["depth_bids"]) == 5
-    assert "depth_asks" in q and len(q["depth_asks"]) == 5
+    assert q["depth_bids"] == []
+    assert q["depth_asks"] == []
+    assert q["depth_provenance"] == "UNAVAILABLE"
+    assert q["depth_status"] == "UNAVAILABLE"
