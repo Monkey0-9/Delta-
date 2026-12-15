@@ -69,8 +69,10 @@ def _truncate_as_of(frame: pd.DataFrame,
 
 
 def _winsorize(s: pd.Series, lo: float = 0.01, hi: float = 0.99) -> pd.Series:
-    q = s.quantile([lo, hi])
-    return s.clip(q.iloc[0], q.iloc[1])
+    """Causal expanding-window winsorization (no future quantile leakage)."""
+    lo_s = s.expanding(min_periods=20).quantile(lo)
+    hi_s = s.expanding(min_periods=20).quantile(hi)
+    return s.clip(lower=lo_s, upper=hi_s)
 
 
 def _compute_features_pandas(frame: pd.DataFrame, symbol: str, data_hash: str,

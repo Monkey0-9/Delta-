@@ -145,82 +145,69 @@ class CorporateActionHandler:
         return filtered
     
     def adjust_price_for_split(self,
-                                price: float,
-                                symbol: str,
-                                as_of: datetime) -> Tuple[float, Optional[CorporateAction]]:
+                               price: float,
+                               symbol: str,
+                               as_of: datetime,
+                               price_date: Optional[date] = None) -> Tuple[float, Optional[CorporateAction]]:
         """
-        Adjust price for stock splits.
-        
-        Args:
-            price: Original price
-            symbol: Symbol
-            as_of: As-of timestamp
-            
-        Returns:
-            (adjusted_price, applied_action)
+        Adjust historical price for all cumulative stock splits up to `as_of`.
+
+        If `price_date` is provided, only splits with `price_date < ex_date <= as_of_date`
+        are applied.
         """
         as_of_date = as_of.date()
-        
-        # Get relevant splits
+
         actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
-        splits = [a for a in actions if a.action_type in [ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT]]
-        
+        splits = [
+            a for a in actions
+            if a.action_type in (ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT)
+            and a.split_ratio is not None
+            and (price_date is None or a.ex_date > price_date)
+        ]
+
         if not splits:
             return price, None
-        
-        # Apply most recent split
-        most_recent = max(splits, key=lambda a: a.ex_date)
-        
-        if most_recent.split_ratio is None:
-            return price, None
-        
-        if most_recent.action_type == ActionType.STOCK_SPLIT:
-            # Stock split: price decreases (e.g., 2-for-1: price / 2)
-            adjusted_price = price / most_recent.split_ratio
-        else:
-            # Reverse split: price increases (e.g., 1-for-2: price * 2)
-            adjusted_price = price * most_recent.split_ratio
-        
-        return adjusted_price, most_recent
-    
+
+        splits.sort(key=lambda a: a.ex_date)
+        adjusted_price = price
+        for act in splits:
+            if act.action_type == ActionType.STOCK_SPLIT:
+                adjusted_price = adjusted_price / act.split_ratio
+            else:
+                adjusted_price = adjusted_price * act.split_ratio
+
+        return adjusted_price, splits[-1]
+
     def adjust_volume_for_split(self,
                                 volume: float,
                                 symbol: str,
-                                as_of: datetime) -> Tuple[float, Optional[CorporateAction]]:
+                                as_of: datetime,
+                                price_date: Optional[date] = None) -> Tuple[float, Optional[CorporateAction]]:
         """
-        Adjust volume for stock splits.
-        
-        Args:
-            volume: Original volume
-            symbol: Symbol
-            as_of: As-of timestamp
-            
-        Returns:
-            (adjusted_volume, applied_action)
+        Adjust historical volume for all cumulative stock splits up to `as_of`.
         """
         as_of_date = as_of.date()
-        
-        # Get relevant splits
+
         actions = self.get_actions_for_symbol(symbol, end_date=as_of_date)
-        splits = [a for a in actions if a.action_type in [ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT]]
-        
+        splits = [
+            a for a in actions
+            if a.action_type in (ActionType.STOCK_SPLIT, ActionType.REVERSE_SPLIT)
+            and a.split_ratio is not None
+            and (price_date is None or a.ex_date > price_date)
+        ]
+
         if not splits:
             return volume, None
-        
-        # Apply most recent split
-        most_recent = max(splits, key=lambda a: a.ex_date)
-        
-        if most_recent.split_ratio is None:
-            return volume, None
-        
-        if most_recent.action_type == ActionType.STOCK_SPLIT:
-            # Stock split: volume increases (e.g., 2-for-1: volume * 2)
-            adjusted_volume = volume * most_recent.split_ratio
-        else:
-            # Reverse split: volume decreases (e.g., 1-for-2: volume / 2)
-            adjusted_volume = volume / most_recent.split_ratio
-        
-        return adjusted_volume, most_recent
+
+        splits.sort(key=lambda a: a.ex_date)
+        adjusted_volume = volume
+        for act in splits:
+            if act.action_type == ActionType.STOCK_SPLIT:
+                adjusted_volume = adjusted_volume * act.split_ratio
+            else:
+                adjusted_volume = adjusted_volume / act.split_ratio
+
+        return adjusted_volume, splits[-1]
     
     def get_dividend_adjustment(self,
                                symbol: str,

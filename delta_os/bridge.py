@@ -308,8 +308,12 @@ class DeltaBridge:
             except Exception:
                 df = None
 
+            is_synthetic = False
             if df is None or len(df) < 25:
                 df = self.pipeline.fetch_market_bars(sym, n_bars=120)
+                is_synthetic = True
+            elif bool(df.attrs.get("synthetic")) or df.attrs.get("provenance") in ("hash_seeded", "synthetic", "demo_fallback"):
+                is_synthetic = True
 
             last_close = float(df["close"].iloc[-1])
             prev_close = float(df["close"].iloc[-2]) if len(df) > 1 else last_close
@@ -392,12 +396,13 @@ class DeltaBridge:
                 "sparkline": sparkline,
                 "bars": bars,
                 "rsi_history": rsi_history,
-                "status": "AVAILABLE",
-                "provider": prov_tier,
+                "status": "AVAILABLE" if not is_synthetic else "SYNTHETIC",
+                "synthetic": is_synthetic,
+                "provider": "SYNTHETIC_PIPELINE" if is_synthetic else prov_tier,
                 "as_of": now_iso,
                 "timezone": "UTC",
-                "freshness": "REALTIME" if prov_tier in ("TIER1", "TIER2", "CANONICAL_PIPELINE") else "STALE",
-                "quality": "VERIFIED_BARS",
+                "freshness": "SYNTHETIC" if is_synthetic else ("REALTIME" if prov_tier in ("TIER1", "TIER2") else "STALE"),
+                "quality": "SYNTHETIC_DEMO" if is_synthetic else "VERIFIED_BARS",
                 "source_hash": source_hash,
                 "rsi": round(features.rsi, 2),
                 "macd": round(features.macd, 3),
@@ -500,15 +505,16 @@ class DeltaBridge:
         """Wire order cancellation directly to canonical OMS & broker."""
         expected = os.environ.get("DELTA_UNLOCK_TOKEN", "")
         from delta_os.safety import _tokens_match
-        is_auth = (expected and token and _tokens_match(token, expected)) or (
-            role is not None and str(role).lower() in ("risk_officer", "admin", "operator")
-        )
-        if expected and not is_auth:
+        if expected:
+            is_auth = bool(token and _tokens_match(token, expected))
+        else:
+            is_auth = role is not None and str(role).lower() in ("risk_officer", "admin", "operator")
+        if not is_auth and (expected or role is not None):
             return {
                 "status": "DENIED",
                 "cancelled": False,
                 "acknowledged": False,
-                "error": "Unauthorized: invalid or missing DELTA_UNLOCK_TOKEN or RISK_OFFICER role",
+                "error": "Unauthorized: invalid or missing DELTA_UNLOCK_TOKEN",
             }
 
         cur = self.term.router.current()

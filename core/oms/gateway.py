@@ -249,6 +249,35 @@ class OrderGateway:
             })
             return resolved
 
+    def reconcile_open_orders(
+        self,
+        lookup_fn: Callable[[str, UUID], OrderStatus | str | tuple[OrderStatus | str, str | None] | None],
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Order]:
+        """D-013 crash-recovery helper: poll broker state for all pending UNKNOWN orders."""
+        with self._lock:
+            keys = list(self._pending_reconciliation.keys())
+            resolved_map: dict[str, Order] = {}
+            for key in keys:
+                pending = self._pending_reconciliation[key]
+                res = lookup_fn(key, pending.order_id)
+                if res is None:
+                    continue
+                if isinstance(res, tuple):
+                    raw_status, broker_order_id = res
+                else:
+                    raw_status, broker_order_id = res, None
+                target_status = (
+                    raw_status
+                    if isinstance(raw_status, OrderStatus)
+                    else OrderStatus(str(raw_status).lower())
+                )
+                resolved_map[key] = self.reconcile(
+                    key, target_status, broker_order_id=broker_order_id, now=now
+                )
+            return resolved_map
+
     def submit(
         self,
         order: Order,

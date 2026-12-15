@@ -100,8 +100,8 @@ def walk_forward_pit(price: pd.Series, frame: pd.DataFrame, symbol: str,
     fwd = px.pct_change(fwd_days).shift(-fwd_days)
     folds = []
     for tr, te in purged_splits(len(px), n_folds, fwd_days):
-        train_end_ts = px.index[tr[-1]]
-        feat = F.compute_features(frame, symbol, data_hash, as_of=train_end_ts)
+        fold_end_ts = px.index[te[-1]]
+        feat = F.compute_features(frame, symbol, data_hash, as_of=fold_end_ts)
         sig_cols = [c for c in feat.columns
                     if c.startswith(("mom_", "mr_z_", "trend_"))]
         sig = feat[sig_cols].mean(axis=1).fillna(0) if sig_cols else pd.Series(

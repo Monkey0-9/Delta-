@@ -192,6 +192,7 @@ def _gateway_order():
 
 
 def test_gateway_role_refusal_matrix():
+    from decimal import Decimal
     from risk.firewall.firewall import RiskFirewall
 
     from core.oms.gateway import OrderGateway
@@ -222,7 +223,10 @@ def test_gateway_role_refusal_matrix():
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         compat = OrderGateway(firewall=RiskFirewall(), require_role=False)
-        routed = compat.submit(_gateway_order(), authorized=True)
+        routed = compat.submit(
+            _gateway_order(), authorized=True,
+            current_position=Decimal("0"), data_age_s=0.0, price_source="real",
+        )
     assert routed.approved is True
     assert routed.audit_entry.get("legacy_bypass") is True
     assert any(issubclass(w.category, FutureWarning) for w in caught)
@@ -438,6 +442,7 @@ def test_gateway_legacy_warns_and_marks():
     preserves the legacy warn-and-route path for non-production callers."""
     import warnings
 
+    from decimal import Decimal
     from risk.firewall.firewall import RiskFirewall
 
     from core.oms.gateway import OrderGateway
@@ -448,7 +453,10 @@ def test_gateway_legacy_warns_and_marks():
     assert any("missing_role" in r for r in refused.reasons)
     compat = OrderGateway(firewall=RiskFirewall(), require_role=False)
     with pytest.warns(FutureWarning, match="legacy"):
-        decision = compat.submit(_gateway_order(), authorized=True)
+        decision = compat.submit(
+            _gateway_order(), authorized=True,
+            current_position=Decimal("0"), data_age_s=0.0, price_source="real",
+        )
     assert decision.approved is True
     assert decision.audit_entry.get("legacy_bypass") is True
     # Explicit role: no legacy warning, no bypass marker.
@@ -487,6 +495,7 @@ def test_token_scrubbed_from_role_and_kill_denials(_isolated_session, monkeypatc
 def test_gateway_role_token_scrubbed(monkeypatch):
     import json as _json
 
+    from decimal import Decimal
     from risk.firewall.firewall import RiskFirewall
 
     from core.oms.gateway import OrderGateway

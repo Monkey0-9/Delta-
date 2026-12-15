@@ -209,18 +209,18 @@ def set_value(
         if canon_k == "max_dd_pct":
             current_max_dd = float(current_cfg.get("max_dd_pct", 2.0))
             if cast_val > current_max_dd:
-                valid_token = os.environ.get("DELTA_UNLOCK_TOKEN")
-                is_auth = False
-                if valid_token and auth_token and auth_token == valid_token:
-                    is_auth = True
-                elif role and str(getattr(role, "name", role)).upper() in ("RISK_OFFICER", "ADMIN"):
-                    is_auth = True
+                valid_token = os.environ.get("DELTA_UNLOCK_TOKEN", "")
+                from delta_os.safety import _tokens_match
+                if valid_token:
+                    is_auth = bool(auth_token and _tokens_match(auth_token, valid_token))
+                else:
+                    is_auth = bool(role and str(getattr(role, "name", role)).upper() in ("RISK_OFFICER", "ADMIN"))
 
                 if not is_auth:
                     return (
                         False,
                         f"Authorization required for risk-loosening change: increasing max_dd_pct from "
-                        f"{current_max_dd}% to {cast_val}% requires DELTA_UNLOCK_TOKEN or RISK_OFFICER role.",
+                        f"{current_max_dd}% to {cast_val}% requires valid DELTA_UNLOCK_TOKEN.",
                         {},
                     )
 

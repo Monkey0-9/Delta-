@@ -30,7 +30,8 @@ VALID_NEXT: dict[str, set[str]] = {
     # catch-up append). Direct appends of this edge outside recovery are a
     # state-machine misuse; treat unexpected CANCELLED-from-SUBMITTED as
     # audit findings, not normal flow.
-    "SUBMITTED": {"ACKNOWLEDGED", "REJECTED", "CANCELLED"},
+    "SUBMITTED": {"ACKNOWLEDGED", "REJECTED", "CANCELLED", "UNKNOWN"},
+    "UNKNOWN": {"ACKNOWLEDGED", "REJECTED", "CANCELLED", "FILLED", "FAILED"},
     "ACKNOWLEDGED": {"FILLED", "CANCELLED"},
 }
 
