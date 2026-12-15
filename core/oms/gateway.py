@@ -24,7 +24,8 @@ states; standard OMS/EMS separation (order management vs execution).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as FuturesTimeoutError
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import json
@@ -142,6 +143,7 @@ class OrderGateway:
     _submission_intents: dict[str, dict[str, Any]] = field(default_factory=dict, repr=False)
     _reserved_by_key: dict[str, Decimal] = field(default_factory=dict, repr=False)
     _open_orders: dict[str, Order] = field(default_factory=dict, repr=False)
+    _state_versions: dict[str, int] = field(default_factory=dict, repr=False)
     last_reconcile_metrics: dict[str, Any] = field(default_factory=dict, repr=False)
     _lock: threading.RLock = field(default_factory=threading.RLock, repr=False)
 
@@ -175,11 +177,20 @@ class OrderGateway:
                     stop_price TEXT,
                     status TEXT NOT NULL,
                     reserved_notional TEXT NOT NULL,
+                    state_version INTEGER NOT NULL DEFAULT 1,
                     intent_json TEXT NOT NULL,
                     updated_ts TEXT NOT NULL
                 )
                 """
             )
+            cols = {
+                str(r["name"])
+                for r in conn.execute("PRAGMA table_info(oms_gateway_intents)").fetchall()
+            }
+            if "state_version" not in cols:
+                conn.execute(
+                    "ALTER TABLE oms_gateway_intents ADD COLUMN state_version INTEGER NOT NULL DEFAULT 1"
+                )
 
     def _load_pending(self) -> None:
         from core.domain.order import OrderSide, OrderType, TimeInForce
@@ -203,8 +214,10 @@ class OrderGateway:
                 order_id=UUID(str(row["order_id"])),
                 idempotency_key=key,
                 status=st,
+                filled_quantity=Decimal(str(json.loads(str(row["intent_json"])).get("filled_quantity", "0"))),
             )
             self._submission_intents[key] = json.loads(str(row["intent_json"]))
+            self._state_versions[key] = int(row["state_version"]) if "state_version" in row.keys() else 1
             if st in (OrderStatus.SUBMITTED, OrderStatus.UNKNOWN):
                 self._pending_reconciliation[key] = o
             else:
@@ -213,34 +226,62 @@ class OrderGateway:
             if res > 0:
                 self._reserved_by_key[key] = res
 
-    def _save_intent(self, order: Order, intent_meta: dict[str, Any], reserved: Decimal, ts: datetime) -> None:
-        if self.persist_path is None:
-            return
-        with self._connect_store() as conn:
-            conn.execute(
-                """
-                INSERT OR REPLACE INTO oms_gateway_intents (
-                    idempotency_key, order_id, instrument_id, side, quantity,
-                    order_type, time_in_force, limit_price, stop_price,
-                    status, reserved_notional, intent_json, updated_ts
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                (
-                    order.idempotency_key,
-                    str(order.order_id),
-                    str(order.instrument_id),
-                    order.side.value,
-                    str(order.quantity),
-                    order.order_type.value,
-                    order.time_in_force.value,
-                    str(order.limit_price) if order.limit_price is not None else None,
-                    str(order.stop_price) if order.stop_price is not None else None,
-                    order.status.value,
-                    str(reserved),
-                    json.dumps(intent_meta, sort_keys=True),
-                    ts.isoformat(),
-                ),
+    def _save_intent(
+        self,
+        order: Order,
+        intent_meta: dict[str, Any],
+        reserved: Decimal,
+        ts: datetime,
+        *,
+        expected_version: int | None = None,
+    ) -> int:
+        next_ver = self._state_versions.get(order.idempotency_key, 0) + 1
+        if expected_version is not None and self._state_versions.get(order.idempotency_key, 0) != expected_version:
+            raise ValueError(
+                f"state_version conflict for {order.idempotency_key!r}: "
+                f"expected={expected_version}, current={self._state_versions.get(order.idempotency_key, 0)}"
             )
+        if self.persist_path is not None:
+            with self._connect_store() as conn:
+                # Serialize the durable version check and write across gateway instances.
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT state_version FROM oms_gateway_intents WHERE idempotency_key = ?",
+                    (order.idempotency_key,),
+                ).fetchone()
+                durable_version = int(row["state_version"]) if row is not None else 0
+                if durable_version != next_ver - 1:
+                    raise ValueError(
+                        f"state_version conflict for {order.idempotency_key!r}: "
+                        f"expected={next_ver - 1}, durable={durable_version}"
+                    )
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO oms_gateway_intents (
+                        idempotency_key, order_id, instrument_id, side, quantity,
+                        order_type, time_in_force, limit_price, stop_price,
+                        status, reserved_notional, state_version, intent_json, updated_ts
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        order.idempotency_key,
+                        str(order.order_id),
+                        str(order.instrument_id),
+                        order.side.value,
+                        str(order.quantity),
+                        order.order_type.value,
+                        order.time_in_force.value,
+                        str(order.limit_price) if order.limit_price is not None else None,
+                        str(order.stop_price) if order.stop_price is not None else None,
+                        order.status.value,
+                        str(reserved),
+                        next_ver,
+                        json.dumps(intent_meta, sort_keys=True),
+                        ts.isoformat(),
+                    ),
+                )
+        self._state_versions[order.idempotency_key] = next_ver
+        return next_ver
 
     @property
     def reserved_notional(self) -> Decimal:
@@ -267,12 +308,30 @@ class OrderGateway:
             ts = now or datetime.now(timezone.utc)
             resolved = pending.transition(resolved_status, timestamp=ts)
             meta = dict(self._submission_intents.get(idempotency_key, {}))
+            if filled_quantity is not None:
+                if not filled_quantity.is_finite() or filled_quantity < 0:
+                    raise ValueError(f"invalid negative or non-finite filled_quantity: {filled_quantity}")
+                if filled_quantity > pending.quantity:
+                    raise ValueError(
+                        f"excessive filled_quantity {filled_quantity} > order quantity {pending.quantity}"
+                    )
+                prev_filled = Decimal(str(meta.get("filled_quantity", "0")))
+                if filled_quantity < prev_filled:
+                    raise ValueError(
+                        f"decreasing cumulative filled_quantity {filled_quantity} < previous {prev_filled}"
+                    )
+                meta["filled_quantity"] = str(filled_quantity)
+            if resolved_status == OrderStatus.FILLED:
+                if filled_quantity is not None and filled_quantity != pending.quantity:
+                    raise ValueError("FILLED requires full cumulative quantity")
+                filled_quantity = pending.quantity
+                meta["filled_quantity"] = str(filled_quantity)
+            if filled_quantity is not None:
+                resolved = replace(resolved, filled_quantity=filled_quantity)
             meta["resolved_status"] = resolved_status.value
             meta["resolved_ts"] = ts.isoformat()
             if broker_order_id:
                 meta["broker_order_id"] = broker_order_id
-            if filled_quantity is not None:
-                meta["filled_quantity"] = str(filled_quantity)
 
             # D-037: Maintain reservation for non-terminal orders (adjusting for partial fills).
             if resolved_status in _TERMINAL_ORDER_STATUSES:
@@ -324,31 +383,44 @@ class OrderGateway:
         lookup_fn: Callable[[str, UUID], OrderStatus | str | tuple[OrderStatus | str, str | None] | None],
         *,
         now: datetime | None = None,
+        timeout_s: float = 5.0,
+        max_workers: int = 4,
     ) -> dict[str, Order]:
-        """D-038/D-040: Snapshot under lock, perform broker I/O outside lock, isolate failures."""
+        """D-038/D-040/D-048/D-055/D-056: Snapshot all nonterminal orders with monotonic
+        version, run bounded broker I/O outside lock, isolate failures, and commit."""
         with self._lock:
+            combined = list(self._pending_reconciliation.items()) + list(self._open_orders.items())
             snapshot = [
-                (key, order.order_id, order.status)
-                for key, order in self._pending_reconciliation.items()
+                (key, order.order_id, self._state_versions.get(key, 0))
+                for key, order in combined
             ]
-        # Perform potentially slow/failing broker I/O OUTSIDE self._lock (D-038)
-        outcomes: list[tuple[str, OrderStatus, Any]] = []
+
+        outcomes: list[tuple[str, int, Any]] = []
         errors: dict[str, str] = {}
-        for key, oid, snap_status in snapshot:
-            try:
-                res = lookup_fn(key, oid)
-                outcomes.append((key, snap_status, res))
-            except Exception as exc:
-                errors[key] = f"lookup_error: {exc}"
+        if snapshot:
+            workers = max(1, min(int(max_workers), len(snapshot)))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                fut_map = {
+                    pool.submit(lookup_fn, key, oid): (key, snap_ver)
+                    for key, oid, snap_ver in snapshot
+                }
+                for fut, (key, snap_ver) in fut_map.items():
+                    try:
+                        res = fut.result(timeout=timeout_s)
+                        outcomes.append((key, snap_ver, res))
+                    except FuturesTimeoutError:
+                        errors[key] = f"lookup_timeout: exceeded {timeout_s}s"
+                    except Exception as exc:
+                        errors[key] = f"lookup_error: {exc}"
 
         resolved_map: dict[str, Order] = {}
         with self._lock:
-            for key, snap_status, res in outcomes:
+            for key, snap_ver, res in outcomes:
                 if res is None:
                     continue
-                current = self._pending_reconciliation.get(key)
-                if current is None or current.status != snap_status:
-                    errors[key] = "version_mismatch: order changed during reconciliation"
+                current = self._pending_reconciliation.get(key) or self._open_orders.get(key)
+                if current is None or self._state_versions.get(key, 0) != snap_ver:
+                    errors[key] = "version_mismatch: order state_version changed during reconciliation"
                     continue
                 try:
                     if isinstance(res, tuple):
@@ -650,14 +722,21 @@ class OrderGateway:
                                        decision.risk_decision_id, entry,
                                        submitted=True)
             acked = submitted.transition(OrderStatus.ACKNOWLEDGED, timestamp=ts)
-            # D-037: Keep reservation until terminal settlement unless ack is already FILLED.
+            # D-037/D-049: If ack is immediately FILLED, transition ACKNOWLEDGED -> FILLED
+            # and persist FILLED before releasing reservation; otherwise keep reserved.
             ack_status_str = str(ack.get("status", "")).strip().lower()
             if ack_status_str == "filled":
-                self._save_intent(acked, intent_meta, Decimal("0"), ts)
+                filled_order = acked.record_fill(acked.remaining_quantity, timestamp=ts)
+                intent_meta["filled_quantity"] = str(filled_order.quantity)
+                self._save_intent(filled_order, intent_meta, Decimal("0"), ts)
                 self._reserved_by_key.pop(order.idempotency_key, None)
-            else:
-                self._save_intent(acked, intent_meta, reserve_amt, ts)
-                self._open_orders[order.idempotency_key] = acked
+                entry["broker_ack"] = ack
+                entry["submitted"] = True
+                self.audit_log.append(entry)
+                return GatewayDecision(True, filled_order, (), decision.risk_decision_id,
+                                       entry, submitted=True)
+            self._save_intent(acked, intent_meta, reserve_amt, ts)
+            self._open_orders[order.idempotency_key] = acked
             entry["broker_ack"] = ack
             entry["submitted"] = True
             self.audit_log.append(entry)

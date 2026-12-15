@@ -281,3 +281,142 @@ def test_d047_ack_without_broker_order_id_lands_unknown():
     assert d.approved is False
     assert d.order.status == OrderStatus.UNKNOWN
     assert "broker_ack_ambiguous" in d.reasons
+
+
+def test_d048_reconcile_open_orders_includes_recovered_acknowledged_orders(tmp_path):
+    db = tmp_path / "oms.sqlite3"
+    gw1 = OrderGateway(firewall=RiskFirewall(), persist_path=db)
+    o = _order("10")
+    d = gw1.submit(
+        o, ref_price=Decimal("100"), authorized=True, role="risk_officer",
+        broker=lambda _: {"status": "open", "broker_order_id": "BRK-OPEN"},
+        **_SNAP,
+    )
+    assert d.order.status == OrderStatus.ACKNOWLEDGED
+    assert gw1.reserved_notional == Decimal("1000")
+
+    # Restart: ACKNOWLEDGED order lands in _open_orders and must be reconciled by reconcile_open_orders
+    gw2 = OrderGateway(firewall=RiskFirewall(), persist_path=db)
+    assert o.idempotency_key in gw2._open_orders
+    res = gw2.reconcile_open_orders(lambda k, oid: (OrderStatus.FILLED, "BRK-OPEN"))
+    assert res[o.idempotency_key].status == OrderStatus.FILLED
+    assert gw2.reserved_notional == Decimal("0")
+
+
+def test_d049_immediate_filled_ack_transitions_and_persists_filled(tmp_path):
+    db = tmp_path / "oms.sqlite3"
+    gw = OrderGateway(firewall=RiskFirewall(), persist_path=db)
+    o = _order("10")
+    d = gw.submit(
+        o, ref_price=Decimal("100"), authorized=True, role="risk_officer",
+        broker=lambda _: {"status": "filled", "broker_order_id": "BRK-FILL"},
+        **_SNAP,
+    )
+    assert d.approved is True
+    assert d.order.status == OrderStatus.FILLED
+    assert gw.reserved_notional == Decimal("0")
+
+    # Restarting must NOT reload a filled order as pending/open
+    gw2 = OrderGateway(firewall=RiskFirewall(), persist_path=db)
+    assert o.idempotency_key not in gw2._pending_reconciliation
+    assert o.idempotency_key not in gw2._open_orders
+
+
+def test_d050_partial_fill_validation_rejects_negative_excessive_and_decreasing():
+    gw = OrderGateway(firewall=RiskFirewall())
+    o = _order("10")
+    gw.submit(
+        o, ref_price=Decimal("100"), authorized=True, role="risk_officer",
+        broker=lambda _: {"status": "open", "broker_order_id": "BRK-PF"},
+        **_SNAP,
+    )
+    with pytest.raises(ValueError, match="negative or non-finite"):
+        gw.settle_order(o.idempotency_key, OrderStatus.PARTIALLY_FILLED, filled_quantity=Decimal("-1"))
+    with pytest.raises(ValueError, match="excessive"):
+        gw.settle_order(o.idempotency_key, OrderStatus.PARTIALLY_FILLED, filled_quantity=Decimal("11"))
+
+    gw.settle_order(o.idempotency_key, OrderStatus.PARTIALLY_FILLED, filled_quantity=Decimal("6"))
+    assert gw.reserved_notional == Decimal("400")
+    with pytest.raises(ValueError, match="decreasing"):
+        gw.settle_order(o.idempotency_key, OrderStatus.PARTIALLY_FILLED, filled_quantity=Decimal("4"))
+
+
+def test_d051_create_pit_adjusted_price_requires_price_date():
+    from data.tick_pit.corporate_actions import CorporateActionHandler
+
+    h = CorporateActionHandler()
+    with pytest.raises(ValueError, match="price_date is required"):
+        h.create_pit_adjusted_price(100.0, "AAPL", datetime(2024, 3, 1, tzinfo=timezone.utc))
+
+
+def test_d052_d053_d054_d057_bridge_quote_timestamps_ttl_and_hash():
+    from delta_os.bridge import DeltaBridge
+
+    bridge = DeltaBridge()
+    # 1. Future-dated bars -> FUTURE_TIMESTAMP_INVALID, negative data_age_s
+    fut_idx = pd.date_range(start=datetime.now(timezone.utc) + timedelta(hours=2), periods=30, freq="1h", tz="UTC")
+    fut_df = pd.DataFrame({
+        "open": np.linspace(100, 110, 30), "high": np.linspace(101, 111, 30),
+        "low": np.linspace(99, 109, 30), "close": np.linspace(100.5, 110.5, 30),
+        "volume": np.full(30, 1000.0),
+    }, index=fut_idx)
+
+    class _FakeQ:
+        def __init__(self, frame, prov="TIER1"):
+            self.frame = frame
+            self.provenance = prov
+
+    bridge.term.data.quote = lambda sym: _FakeQ(fut_df, "TIER1")
+    out_fut = bridge.quote("AAPL")
+    assert out_fut["freshness"] == "FUTURE_TIMESTAMP_INVALID"
+    assert out_fut["data_age_s"] < 0.0
+
+    # 2. Missing observation timestamp (NaT) -> UNKNOWN_TIMESTAMP (never now_iso)
+    nat_idx = pd.DatetimeIndex(list(fut_idx[:-1]) + [pd.NaT])
+    nat_df = fut_df.copy()
+    nat_df.index = nat_idx
+    bridge.term.data.quote = lambda sym: _FakeQ(nat_df, "TIER1")
+    out_unk = bridge.quote("AAPL")
+    assert out_unk["freshness"] == "UNKNOWN_TIMESTAMP"
+    assert out_unk["observation_ts"] is None
+
+    # 3. Deterministic source_hash & configurable stale_ttl_s (default 5s, not 300s)
+    obs_idx = pd.date_range(end=datetime.now(timezone.utc) - timedelta(seconds=30), periods=30, freq="1min", tz="UTC")
+    age30_df = pd.DataFrame({
+        "open": np.linspace(100, 110, 30), "high": np.linspace(101, 111, 30),
+        "low": np.linspace(99, 109, 30), "close": np.linspace(100.5, 110.5, 30),
+        "volume": np.full(30, 1000.0),
+    }, index=obs_idx)
+    bridge.term.data.quote = lambda sym: _FakeQ(age30_df, "TIER1")
+    q1 = bridge.quote("AAPL")
+    q2 = bridge.quote("AAPL")
+    assert q1["freshness"] == "STALE"  # 30s > default 5s TTL
+    assert q1["source_hash"] == q2["source_hash"]  # deterministic without now_iso
+    q_relaxed = bridge.quote("AAPL", stale_ttl_s=60.0)
+    assert q_relaxed["freshness"] == "REALTIME"
+
+
+def test_d055_d056_reconcile_version_conflict_and_bounded_timeout(tmp_path):
+    import time
+
+    db = tmp_path / "oms.sqlite3"
+    gw = OrderGateway(firewall=RiskFirewall(), persist_path=db)
+    o1, o2 = _order("5"), _order("5")
+    for o in (o1, o2):
+        gw.submit(
+            o, ref_price=Decimal("100"), authorized=True, role="risk_officer",
+            broker=lambda _: (_ for _ in ()).throw(ConnectionError("drop")),
+            **_SNAP,
+        )
+
+    def lookup(key, oid):
+        if key == o1.idempotency_key:
+            time.sleep(0.3)
+            return (OrderStatus.ACKNOWLEDGED, "BRK-1")
+        return (OrderStatus.ACKNOWLEDGED, "BRK-2")
+
+    res = gw.reconcile_open_orders(lookup, timeout_s=0.05)
+    assert o2.idempotency_key in res
+    assert o1.idempotency_key not in res
+    assert "lookup_timeout" in gw.last_reconcile_metrics["errors"][o1.idempotency_key]
+    assert gw._state_versions[o2.idempotency_key] >= 3

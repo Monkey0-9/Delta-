@@ -1,0 +1,8 @@
+......................................................                   [100%]
+============================== warnings summary ===============================
+tests/test_canonical_end_to_end.py::test_tui_bridge_json_rpc_schema_parity
+  C:\Users\Praveen P\AppData\Roaming\Python\Python311\site-packages\yfinance\scrapers\history.py:201: Pandas4Warning: Timestamp.utcnow is deprecated and will be removed in a future version. Use Timestamp.now('UTC') instead.
+    dt_now = pd.Timestamp.utcnow()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+54 passed, 1 warning in 21.38s

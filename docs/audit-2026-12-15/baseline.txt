@@ -1,0 +1,12 @@
+68c6df35e0ec12b55eb11a2e5cdf7832b081e1bb
+68c6df35e0ec12b55eb11a2e5cdf7832b081e1bb
+ M core/oms/gateway.py
+ M data/tick_pit/corporate_actions.py
+ M delta_os/bridge.py
+ M tests/test_post_hardening_adversarial.py
+?? audit_python_full.txt
+?? audit_rust_tests.txt
+?? audit_state_after.txt
+?? audit_state_before.txt
+?? docs/audit-2026-12-15/
+?? tests/test_audit_state_integrity.py

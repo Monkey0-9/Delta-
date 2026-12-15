@@ -304,14 +304,16 @@ class CorporateActionHandler:
                                    original_price: float,
                                    symbol: str,
                                    as_of: datetime,
-                                   price_date: Optional[date] = None) -> Dict:
+                                   price_date: Optional[date] = None,
+                                   *,
+                                   allow_unbounded: bool = False) -> Dict:
         """
         Create PIT-adjusted price with full adjustment tracking.
         """
-        # Adjust for splits
+        # Adjust for splits (D-051: never silently bypass price_date requirement)
         adjusted_price, split_action = self.adjust_price_for_split(
             original_price, symbol, as_of, price_date=price_date,
-            allow_unbounded=(price_date is None),
+            allow_unbounded=allow_unbounded,
         )
         
         # Get dividend adjustment

@@ -298,15 +298,18 @@ class DeltaBridge:
         except Exception as exc:
             return {"output": f"bridge error: {exc}", "status": "error"}
 
-    def quote(self, symbol: str) -> dict[str, Any]:
+    def quote(self, symbol: str, *, stale_ttl_s: float | None = None) -> dict[str, Any]:
         sym = symbol.strip().upper()
         try:
             df = None
+            q_prov = None
             try:
                 q = self.term.data.quote(sym)
                 df = getattr(q, "frame", None)
+                q_prov = getattr(q, "provenance", None)
             except Exception:
                 df = None
+                q_prov = None
 
             is_synthetic = False
             if df is None or len(df) < 25:
@@ -374,19 +377,19 @@ class DeltaBridge:
                 bids.append({"price": bid_px, "size": size_bid, "count": 2 + i})
                 asks.append({"price": ask_px, "size": size_ask, "count": 2 + i})
 
-            now_iso = datetime.now(timezone.utc).isoformat()
+            now_dt = datetime.now(timezone.utc)
+            now_iso = now_dt.isoformat()
             prov_tier = "CANONICAL_PIPELINE"
-            if hasattr(self.term, "data") and hasattr(self.term.data, "cache"):
+            if q_prov is not None:
+                prov_tier = str(getattr(q_prov, "tier", q_prov))
+            elif hasattr(self.term, "data") and hasattr(self.term.data, "cache"):
                 cached = self.term.data.cache.get(sym)
                 if cached is not None and hasattr(cached, "provenance"):
                     prov_tier = cached.provenance.tier
 
-            source_hash = hashlib.sha256(
-                f"{sym}:{last_close}:{high}:{low}:{vol}:{now_iso}".encode("utf-8")
-            ).hexdigest()
-
-            # D-044 / D-045: Preserve actual bar observation timestamp and evaluate staleness
-            obs_ts_iso = now_iso
+            # D-044 / D-045 / D-052 / D-053: Preserve actual observation timestamp without
+            # clamping future timestamps to 0.0 or fabricating now_iso on missing timestamps.
+            obs_ts_iso: str | None = None
             data_age_s: float | None = None
             try:
                 last_idx = df.index[-1]
@@ -399,14 +402,31 @@ class DeltaBridge:
                 if obs_dt is not None:
                     if obs_dt.tzinfo is None:
                         obs_dt = obs_dt.replace(tzinfo=timezone.utc)
-                    obs_ts_iso = obs_dt.astimezone(timezone.utc).isoformat()
-                    data_age_s = max(0.0, (datetime.now(timezone.utc) - obs_dt.astimezone(timezone.utc)).total_seconds())
+                    obs_utc = obs_dt.astimezone(timezone.utc)
+                    obs_ts_iso = obs_utc.isoformat()
+                    data_age_s = (now_dt - obs_utc).total_seconds()
             except Exception:
+                obs_ts_iso = None
                 data_age_s = None
+
+            # D-057: Deterministic content fingerprint excluding request wall-clock time
+            source_hash = hashlib.sha256(
+                f"{sym}:{obs_ts_iso or 'UNKNOWN'}:{last_close}:{high}:{low}:{vol}".encode("utf-8")
+            ).hexdigest()
+
+            # D-054: Strategy/firewall-configured freshness threshold (not hardcoded 300s)
+            ttl = stale_ttl_s
+            if ttl is None:
+                fw = getattr(self.term, "_firewall", None)
+                ttl = float(fw.limits.stale_data_ttl_s) if fw is not None else 5.0
 
             if is_synthetic:
                 freshness_label = "SYNTHETIC"
-            elif data_age_s is not None and data_age_s <= 300.0 and prov_tier in ("TIER1", "TIER2"):
+            elif obs_ts_iso is None or data_age_s is None:
+                freshness_label = "UNKNOWN_TIMESTAMP"
+            elif data_age_s < -1.0:
+                freshness_label = "FUTURE_TIMESTAMP_INVALID"
+            elif data_age_s <= ttl and prov_tier in ("TIER1", "TIER2"):
                 freshness_label = "REALTIME"
             else:
                 freshness_label = "STALE"
