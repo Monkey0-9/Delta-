@@ -9,11 +9,14 @@ from __future__ import annotations
 
 import hashlib
 import os
+import warnings
+from collections import OrderedDict
 
 import numpy as np
 import pandas as pd
 
 FEATURE_VERSION = "features-v2"
+_MAX_CACHE_ENTRIES = 1024
 
 def _asof_utc(as_of) -> "pd.Timestamp":
     """Normalize as_of to tz-aware UTC; refuse naive (fail closed)."""
@@ -25,7 +28,14 @@ def _asof_utc(as_of) -> "pd.Timestamp":
 
 
 
-_cache: dict[tuple[str, str, str], pd.DataFrame] = {}
+_cache: OrderedDict[tuple[str, str, str, str], pd.DataFrame] = OrderedDict()
+
+
+def _cache_set(key: tuple[str, str, str, str], val: pd.DataFrame) -> None:
+    _cache[key] = val
+    _cache.move_to_end(key)
+    while len(_cache) > _MAX_CACHE_ENTRIES:
+        _cache.popitem(last=False)
 
 
 def compute_features(frame: pd.DataFrame, symbol: str, data_hash: str,
@@ -47,10 +57,16 @@ def compute_features(frame: pd.DataFrame, symbol: str, data_hash: str,
             fast = compute_features_fast(frame, symbol, data_hash,
                                          as_of=as_of)
             # publish under this module's version/key so callers are unaffected
-            _cache[(symbol, data_hash, FEATURE_VERSION, cache_asof)] = fast
+            _cache_set((symbol, data_hash, FEATURE_VERSION, cache_asof), fast)
             return fast
-        except Exception:
-            pass
+        except Exception as exc:
+            if os.environ.get("DELTA_STRICT_PARITY", "0") == "1":
+                raise
+            warnings.warn(
+                f"compute_features_fast failed ({exc}); falling back to pandas",
+                RuntimeWarning,
+                stacklevel=2,
+            )
     return _compute_features_pandas(frame, symbol, data_hash, as_of=as_of)
 
 
@@ -103,14 +119,15 @@ def _compute_features_pandas(frame: pd.DataFrame, symbol: str, data_hash: str,
     feat["ret_1d"] = px.pct_change().shift(1)
     feat["ret_5d"] = (px / px.shift(5) - 1).shift(1)
     # normalize + winsorize cross-sectionally safe (per-symbol z over trailing 252)
+    # Keep warm-up NaNs un-filled during rolling mean/std so artificial zeros do not bias early moments.
     for c in list(feat.columns):
-        feat[c] = _winsorize(feat[c].replace([np.inf, -np.inf], np.nan)).fillna(0)
-        mu = feat[c].rolling(252, min_periods=20).mean()
-        sd = feat[c].rolling(252, min_periods=20).std().replace(0, np.nan)
-        feat[c] = ((feat[c] - mu) / sd).fillna(0).clip(-4, 4)
+        s = _winsorize(feat[c].replace([np.inf, -np.inf], np.nan))
+        mu = s.rolling(252, min_periods=20).mean()
+        sd = s.rolling(252, min_periods=20).std().replace(0, np.nan)
+        feat[c] = ((s - mu) / sd).fillna(0).clip(-4, 4)
     feat.attrs["feature_version"] = FEATURE_VERSION
     feat.attrs["lineage"] = f"{symbol}:{data_hash}:{FEATURE_VERSION}"
-    _cache[key] = feat
+    _cache_set(key, feat)
     return feat
 
 

@@ -3,24 +3,20 @@
 Validates:
 1. Elimination of pseudo-CIKs: uncataloged tickers return UNRESOLVED / UNAVAILABLE.
 2. Explicit DEMO watermarking when requested via demo=True.
-3. Offline FRED Macro indicators carry CACHED_BASELINE with explicit date.
+3. Offline macro indicators remain unavailable without fabricated baselines.
 4. PreTradeInterceptor safely recovers from corrupt ledger lines without data fabrication.
 """
 from __future__ import annotations
 
 import json
-from pathlib import Path
-import pytest
 
 from delta_os.osint import (
     MacroIntelligenceEngine,
     NewsCatalystEngine,
     SecEdgarClient,
-    SocialSentimentEngine,
-    analyze_osint,
 )
 from delta_os.osint.models import OsintProvenance
-from delta_os.pretrade_interceptor import PreTradeInterceptor, _mistakes_file_path
+from delta_os.pretrade_interceptor import PreTradeInterceptor
 
 
 def test_uncataloged_symbol_returns_unresolved_no_pseudo_cik():
@@ -37,14 +33,15 @@ def test_uncataloged_symbol_returns_unresolved_no_pseudo_cik():
     assert len(res_demo.cik) == 10
 
 
-def test_offline_macro_engine_returns_cached_baseline(monkeypatch):
+def test_offline_macro_engine_returns_unavailable(monkeypatch):
+    monkeypatch.setattr(MacroIntelligenceEngine, "_yahoo", lambda *args: None)
     monkeypatch.delenv("FRED_API_KEY", raising=False)
     engine = MacroIntelligenceEngine()
     macro = engine.get_macro_backdrop()
 
-    assert macro.provenance == OsintProvenance.CACHED_BASELINE
-    assert "CACHED BASELINE" in macro.macro_commentary
-    assert macro.as_of == "2026-10-01T00:00:00Z"
+    assert macro.provenance == OsintProvenance.UNAVAILABLE
+    assert "UNAVAILABLE" in macro.macro_commentary
+    assert macro.vix is None and macro.us10y_yield is None
 
 
 def test_macro_engine_demo_provenance():
@@ -54,14 +51,19 @@ def test_macro_engine_demo_provenance():
     assert macro.provenance == OsintProvenance.SYNTHETIC_DEMO
 
 
-def test_news_engine_offline_provenance():
+def test_news_engine_offline_provenance(monkeypatch):
+    def _fail(*args, **kwargs):
+        raise RuntimeError("offline")
+
+    class _NoNews:
+        news = []
+
+    monkeypatch.setattr("delta_os.data_router.news_sentiment", _fail)
+    monkeypatch.setattr("yfinance.Ticker", lambda *a, **k: _NoNews())
     engine = NewsCatalystEngine()
     items, cb = engine.fetch_catalysts("AAPL", demo=False)
 
-    assert len(items) > 0
-    for item in items:
-        assert item.provenance == OsintProvenance.CACHED_BASELINE
-        assert not item.url.endswith(".internal")
+    assert items == [] and cb == 0
 
 
 def test_mistake_interceptor_corrupt_line_recovery(tmp_path, monkeypatch):

@@ -12,16 +12,13 @@ Validates:
 from __future__ import annotations
 
 import json
-from datetime import datetime
-import pytest
+
 from typer.testing import CliRunner
 
 from apps.cli.main import app
 from delta_os.osint import (
-    CANONICAL_CIKS,
     MacroIntelligenceEngine,
     NewsCatalystEngine,
-    OsintEngine,
     SecEdgarClient,
     SocialSentimentEngine,
     analyze_osint,
@@ -37,7 +34,8 @@ runner = CliRunner()
 # 1. SEC EDGAR & Corporate Identity Tests
 # ==============================================================================
 
-def test_sec_edgar_client_canonical_and_pseudo_resolution():
+def test_sec_edgar_client_canonical_and_pseudo_resolution(monkeypatch):
+    monkeypatch.setattr(SecEdgarClient, "_lookup_ticker", lambda *args: None)
     client = SecEdgarClient()
 
     # Canonical ticker with genuine SEC provenance
@@ -46,8 +44,8 @@ def test_sec_edgar_client_canonical_and_pseudo_resolution():
     assert nvda.cik == "0001045810"
     assert nvda.sector == "Technology"
     assert nvda.exchange == "NASDAQ"
-    assert nvda.provenance == "TIER1_SEC_EDGAR"
-    assert len(nvda.key_executives) >= 2
+    assert nvda.provenance == "TIER2_CACHED_STORE"
+    assert nvda.key_executives == []
 
     # Non-cataloged ticker returns UNRESOLVED, never fabricated pseudo-CIK
     xyz = client.resolve_entity("XYZ")
@@ -84,9 +82,9 @@ def test_sec_edgar_insider_transactions():
     for it in insiders:
         assert it.filer_name
         assert it.title
-        assert it.transaction_type in ("BUY", "SELL", "OPTION_EXERCISE", "GRANT")
+        assert it.transaction_type in ("BUY", "SELL", "OPTION_EXERCISE", "GRANT", "GIFT") or it.transaction_type.startswith("OTHER:")
         assert it.shares > 0
-        assert it.price >= 0.0
+        assert it.price is None or it.price >= 0.0
         assert it.provenance in ("CACHED_BASELINE", "SYNTHETIC_DEMO", "TIER1_SEC_EDGAR")
 
 
@@ -125,12 +123,16 @@ def test_news_polarity_and_subjectivity():
 def test_news_catalyst_engine():
     engine = NewsCatalystEngine()
     items, filtered_count = engine.fetch_catalysts("NVDA", limit=10)
-    assert len(items) >= 2
-    assert filtered_count >= 1  # Blocked the seeded clickbait items
+    assert len(items) >= 1
+    assert filtered_count >= 0
     for item in items:
         assert not item.is_clickbait
         assert item.sentiment_score >= -1.0 and item.sentiment_score <= 1.0
-        assert item.catalyst_type in ("EARNINGS", "SUPPLY_CHAIN", "PRODUCT", "REGULATORY", "MACRO")
+        assert item.provenance == "TIER2_NEWSWIRE"
+
+    # Explicit demo clickbait-filter verification
+    demo_items, demo_filtered = engine.fetch_catalysts("NVDA", limit=10, demo=True)
+    assert len(demo_items) >= 1 and demo_filtered >= 1
 
 
 # ==============================================================================
@@ -161,16 +163,17 @@ def test_macro_regimes():
 def test_social_sentiment_and_divergence():
     engine = SocialSentimentEngine()
 
-    # NVDA
+    # Live NVDA analyst consensus via yfinance
     s_nvda = engine.get_social_sentiment("NVDA")
-    assert s_nvda.wall_st_consensus == "STRONG_BUY"
-    assert s_nvda.retail_buzz_score > 70.0
-    assert s_nvda.divergence_signal == "CONVERGENT_BULLISH"
+    assert s_nvda.wall_st_consensus in ("STRONG_BUY", "BUY", "HOLD", "SELL", "STRONG_SELL")
+    assert s_nvda.analyst_coverage_count > 0
+    assert s_nvda.wall_st_price_target > 0.0
+    assert s_nvda.provenance == "TIER2_ANALYST"
 
-    # TSLA
+    # Live TSLA analyst consensus via yfinance
     s_tsla = engine.get_social_sentiment("TSLA")
-    assert s_tsla.wall_st_consensus == "HOLD"
-    assert s_tsla.divergence_signal in ("RETAIL_EUPHORIA", "NEUTRAL")
+    assert s_tsla.wall_st_consensus in ("STRONG_BUY", "BUY", "HOLD", "SELL", "STRONG_SELL")
+    assert s_tsla.analyst_coverage_count > 0
 
 
 # ==============================================================================

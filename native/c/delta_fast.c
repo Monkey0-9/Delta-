@@ -17,17 +17,37 @@ size_t delta_returns(const double* restrict p, size_t n,
 void delta_roll_mean_std(const double* restrict x, size_t n, size_t w,
                          double* restrict mean, double* restrict std) {
     if (!x || !mean || !std || w == 0 || n == 0) return;
-    double s = 0.0, s2 = 0.0;
+    double wf = (double)w;
     for (size_t i = 0; i < n; ++i) {
-        double v = x[i];
-        s += v; s2 += v * v;
-        if (i >= w) { double o = x[i - w]; s -= o; s2 -= o * o; }
-        if (i + 1 >= w) {
-            double mu = s / (double)w;
-            double var = s2 / (double)w - mu * mu;
-            mean[i] = mu;
-            std[i] = sqrt(var > 0.0 ? var : 0.0);
-        } else { mean[i] = NAN; std[i] = NAN; }
+        if (i + 1 < w) {
+            mean[i] = NAN;
+            std[i] = NAN;
+            continue;
+        }
+        size_t start = i + 1 - w;
+        double sum = 0.0;
+        int valid = 1;
+        for (size_t j = start; j <= i; ++j) {
+            double v = x[j];
+            if (!isfinite(v)) {
+                valid = 0;
+                break;
+            }
+            sum += v;
+        }
+        if (!valid) {
+            mean[i] = NAN;
+            std[i] = NAN;
+            continue;
+        }
+        double mu = sum / wf;
+        double m2 = 0.0;
+        for (size_t j = start; j <= i; ++j) {
+            double d = x[j] - mu;
+            m2 += d * d;
+        }
+        mean[i] = mu;
+        std[i] = sqrt(m2 / wf);
     }
 }
 

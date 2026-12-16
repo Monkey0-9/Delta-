@@ -82,11 +82,13 @@ def _auto_compile_cpp() -> None:
     if not cxx:
         return
 
+    static_flags = ["-static", "-static-libgcc", "-static-libstdc++"] if sys.platform == "win32" else []
+
     cpp_src = os.path.join(ROOT, "native", "cpp", "fast_book.cpp")
     out_book = os.path.join(build_dir, f"fast_book{ext}")
     if os.path.exists(cpp_src) and not os.path.exists(out_book):
         try:
-            cmd = [cxx, "-std=c++17", "-shared", "-fPIC", "-O3", f"-I{os.path.dirname(cpp_src)}", cpp_src, "-o", out_book]
+            cmd = [cxx, "-std=c++17", "-shared", "-fPIC", "-O3", *static_flags, f"-I{os.path.dirname(cpp_src)}", cpp_src, "-o", out_book]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         except Exception:
             pass
@@ -95,7 +97,7 @@ def _auto_compile_cpp() -> None:
     out_lob = os.path.join(build_dir, "lob.dll")
     if os.path.exists(lob_src) and not os.path.exists(out_lob):
         try:
-            cmd = [cxx, "-std=c++17", "-shared", "-fPIC", "-O2", "-I.", lob_src, "-o", out_lob]
+            cmd = [cxx, "-std=c++17", "-shared", "-fPIC", "-O3", *static_flags, "-I.", lob_src, "-o", out_lob]
             subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=ROOT, check=False)
         except Exception:
             pass

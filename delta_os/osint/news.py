@@ -118,51 +118,75 @@ class NewsCatalystEngine:
         self.provenance = OsintProvenance.NEWSWIRE
 
     def fetch_catalysts(self, symbol: str, limit: int = 5, demo: bool = False) -> Tuple[List[OsintNewsItem], int]:
-        """Fetch and filter recent news items for a symbol."""
+        """Fetch and filter live news items via Google News RSS (fail closed when offline)."""
         sym = symbol.strip().upper()
-        as_of_iso = datetime.now(timezone.utc).isoformat() if demo else "2026-10-01T00:00:00Z"
-        prov = OsintProvenance.SYNTHETIC_DEMO if demo else OsintProvenance.CACHED_BASELINE
+        now_iso = datetime.now(timezone.utc).isoformat()
+        raw_stream: List[Dict[str, str]] = []
 
-        raw_stream = [
-            # High-signal institutional news
-            {
-                "headline": f"{sym} Reports Double-Digit Cloud and Enterprise Acceleration in Recent Quarter",
-                "source": "Institutional Newswire Terminal",
-                "type": "EARNINGS",
-                "url": f"https://www.sec.gov/edgar/searchedgar/companysearch",
-            },
-            {
-                "headline": f"Global Supply Chain Logistics Report Affirms {sym} Component Delivery Schedules",
-                "source": "Semiconductor & Industrial Daily",
-                "type": "SUPPLY_CHAIN",
-                "url": f"https://www.sec.gov/edgar/searchedgar/companysearch",
-            },
-            {
-                "headline": f"{sym} Announces Enterprise Strategic Partnership for Autonomous AI Infrastructure",
-                "source": "Global Technology Press",
-                "type": "PRODUCT",
-                "url": f"https://www.sec.gov/edgar/searchedgar/companysearch",
-            },
-            {
-                "headline": f"Regulatory Authorities Review Cross-Border Technology Export Filings for {sym}",
-                "source": "Regulatory Policy Wire",
-                "type": "REGULATORY",
-                "url": f"https://www.sec.gov/edgar/searchedgar/companysearch",
-            },
-            # Clickbait items to test the filter
-            {
-                "headline": f"This AI stock will shock you with 10x gains to the moon!!!",
-                "source": "RetailHypeBlogger",
-                "type": "M_AND_A",
-                "url": "https://www.sec.gov/edgar/searchedgar/companysearch",
-            },
-            {
-                "headline": f"MASSIVE CRASH IMMINENT FOR {sym} SECRET TRICK REVEALED",
-                "source": "ClickClickFinance",
-                "type": "MACRO",
-                "url": "https://www.sec.gov/edgar/searchedgar/companysearch",
-            },
-        ]
+        if demo:
+            prov = OsintProvenance.SYNTHETIC_DEMO
+            raw_stream = [
+                {
+                    "headline": f"{sym} Reports Double-Digit Cloud and Enterprise Acceleration in Recent Quarter",
+                    "source": "Demo Wire",
+                    "type": "EARNINGS",
+                    "url": "https://www.sec.gov/edgar/searchedgar/companysearch",
+                    "ts": now_iso,
+                },
+                {
+                    "headline": "This AI stock will shock you with 10x gains to the moon!!!",
+                    "source": "RetailHypeBlogger",
+                    "type": "M_AND_A",
+                    "url": "https://www.sec.gov/edgar/searchedgar/companysearch",
+                    "ts": now_iso,
+                },
+            ]
+        else:
+            prov = OsintProvenance.NEWSWIRE
+            try:
+                from data.providers.institutional_feed import sanitize_news_headline
+                from delta_os.data_router import news_sentiment
+
+                res = news_sentiment(f"{sym} stock", limit=max(limit * 2, 10))
+                for item in res.get("items", []):
+                    title = sanitize_news_headline(item.get("title", ""))
+                    if not title:
+                        continue
+                    cats = item.get("catalysts") or []
+                    raw_stream.append({
+                        "headline": title,
+                        "source": "Google News RSS",
+                        "type": str(cats[0]) if cats else "MACRO",
+                        "url": str(item.get("link") or ""),
+                        "ts": now_iso,
+                    })
+            except Exception:
+                pass
+
+            if not raw_stream:
+                try:
+                    import yfinance as yf
+
+                    from data.providers.institutional_feed import sanitize_news_headline
+                    from delta_os.data_router import catalyst_tags
+
+                    for entry in (yf.Ticker(sym).news or [])[: max(limit * 2, 10)]:
+                        content = entry.get("content") if isinstance(entry.get("content"), dict) else entry
+                        title = sanitize_news_headline(content.get("title", ""))
+                        if not title:
+                            continue
+                        cats, _ = catalyst_tags(title)
+                        pub = (content.get("provider") or {}).get("displayName") if isinstance(content.get("provider"), dict) else content.get("publisher")
+                        link = (content.get("canonicalUrl") or {}).get("url") if isinstance(content.get("canonicalUrl"), dict) else content.get("link")
+                        raw_stream.append({
+                            "headline": title,
+                            "source": str(pub or "Yahoo Finance"),
+                            "type": cats[0] if cats else "MACRO",
+                            "url": str(link or ""),
+                            "ts": str(content.get("pubDate") or now_iso),
+                        })
+                except Exception:
+                    return [], 0
 
         verified_catalysts: List[OsintNewsItem] = []
         clickbait_count = 0
@@ -177,7 +201,7 @@ class NewsCatalystEngine:
             item = OsintNewsItem(
                 headline=r["headline"],
                 publisher=r["source"],
-                timestamp=as_of_iso,
+                timestamp=r.get("ts", now_iso),
                 sentiment_score=polarity,
                 subjectivity=subj,
                 catalyst_type=r["type"],

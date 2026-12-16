@@ -1,6 +1,8 @@
 """DELTA CLI (W45): typer-based entry-point. Contracts only, no live trading."""
 from __future__ import annotations
 
+from delta_os.osint.models import format_optional
+
 import os
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -1309,15 +1311,19 @@ def osint_cmd(
                 "inverted": m.is_curve_inverted,
                 "fed_funds": m.fed_funds_rate,
                 "cpi_yoy": m.cpi_yoy,
+                "dxy_index": m.dxy_index,
+                "as_of": m.as_of,
+                "provenance": m.provenance,
+                "observations": m.observations,
             }, indent=2)
         else:
-            inv = "INVERTED" if m.is_curve_inverted else "NORMAL"
+            inv = "INVERTED" if m.is_curve_inverted else ("UNAVAILABLE" if m.is_curve_inverted is None else "NORMAL")
             lines = [
                 f"DELTA OSINT MACROECONOMIC INTELLIGENCE",
                 "─" * 68,
-                f"Regime: {m.volatility_regime} · VIX: {m.vix:.1f} · Fed Funds: {m.fed_funds_rate:.2f}%",
-                f"US 10Y: {m.us10y_yield:.2f}% · US 2Y: {m.us2y_yield:.2f}% · Spread: {m.yield_spread_10y_2y:+.2f}% [{inv}]",
-                f"Inflation (CPI YoY): {m.cpi_yoy:.1f}% · Dollar Index (DXY): {m.dxy_index:.1f}",
+                f"Regime: {m.volatility_regime} · VIX: {format_optional(m.vix, '.1f')} · Fed Funds: {format_optional(m.fed_funds_rate, '.2f')}%",
+                f"US 10Y: {format_optional(m.us10y_yield, '.2f')}% · US 2Y: {format_optional(m.us2y_yield, '.2f')}% · Spread: {format_optional(m.yield_spread_10y_2y, '+.2f')}% [{inv}]",
+                f"Inflation (CPI YoY): {format_optional(m.cpi_yoy, '.1f')}% · Dollar Index (DXY): {format_optional(m.dxy_index, '.1f')}",
                 f"Analysis: {m.macro_commentary}",
             ]
             res = "\n".join(lines)
@@ -1385,7 +1391,7 @@ def osint_cmd(
         else:
             lines = [f"DELTA OSINT FORM 4 INSIDER TRANSACTIONS: {symbol.upper()}", "─" * 68]
             for i in insiders:
-                lines.append(f"• {i.filing_date} | {i.filer_name} ({i.title}): {i.transaction_type} {i.shares:,} shares @ ${i.price:.2f} (${i.total_value:,.0f})")
+                lines.append(f"• {i.filing_date} | {i.filer_name} ({i.title}): {i.transaction_type} {i.shares:,} shares @ ${format_optional(i.price, '.2f')} (${format_optional(i.total_value, ',.0f')})")
             res = "\n".join(lines)
     else:
         # Full comprehensive dossier

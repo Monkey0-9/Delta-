@@ -7,8 +7,42 @@ use std::fmt;
 pub const SCALE: i64 = 100_000_000;
 pub const SCALE_I128: i128 = 100_000_000;
 pub const SCALE_F64: f64 = 100_000_000.0;
+const MAX_I64_F64_BOUND: f64 = 9_223_372_036_854_775_808.0;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RejectReason {
+    KillSwitchActive,
+    NoMarketData,
+    StaleMarketData { age_ns: i64, max_ns: i64 },
+    DrawdownBreached { current_bps: i64, max_bps: i64 },
+    RateLimitExceeded { max_per_sec: u32 },
+    MaxPositionExceeded,
+    MaxOrderNotionalExceeded,
+    MaxGrossExposureExceeded,
+}
+
+impl fmt::Display for RejectReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::KillSwitchActive => write!(f, "kill_switch_active"),
+            Self::NoMarketData => write!(f, "no market data observed prior to order"),
+            Self::StaleMarketData { age_ns, max_ns } => {
+                write!(f, "stale market data: age={age_ns}ns > max={max_ns}ns")
+            }
+            Self::DrawdownBreached { current_bps, max_bps } => {
+                write!(f, "max drawdown breached: {current_bps}bps > {max_bps}bps")
+            }
+            Self::RateLimitExceeded { max_per_sec } => {
+                write!(f, "order rate limit exceeded: >= {max_per_sec} orders/sec")
+            }
+            Self::MaxPositionExceeded => write!(f, "projected position exceeds max"),
+            Self::MaxOrderNotionalExceeded => write!(f, "order notional exceeds max"),
+            Self::MaxGrossExposureExceeded => write!(f, "projected gross exposure exceeds max"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum DeltaError {
     InvalidFloat(&'static str),
     NegativeValue(&'static str),
@@ -16,7 +50,7 @@ pub enum DeltaError {
     ArithmeticOverflow(&'static str),
     OutOfOrderTimestamp { prev_ns: i64, got_ns: i64 },
     DuplicateOrderId(u64),
-    RiskRejected(String),
+    RiskRejected(RejectReason),
     InvalidConfig(&'static str),
     BookEmpty,
 }
@@ -62,7 +96,7 @@ impl Price {
             return Err(DeltaError::NegativeValue("price"));
         }
         let scaled = (val * SCALE_F64).round();
-        if scaled > i64::MAX as f64 || scaled < i64::MIN as f64 {
+        if scaled >= MAX_I64_F64_BOUND || scaled < i64::MIN as f64 {
             return Err(DeltaError::ArithmeticOverflow("price::from_f64"));
         }
         Ok(Self(scaled as i64))
@@ -100,7 +134,7 @@ impl Qty {
             return Err(DeltaError::InvalidFloat("qty"));
         }
         let scaled = (val * SCALE_F64).round();
-        if scaled > i64::MAX as f64 || scaled < i64::MIN as f64 {
+        if scaled >= MAX_I64_F64_BOUND || scaled < i64::MIN as f64 {
             return Err(DeltaError::ArithmeticOverflow("qty::from_f64"));
         }
         Ok(Self(scaled as i64))
@@ -391,5 +425,12 @@ mod tests {
         assert!((notional.to_f64() - 1296.225).abs() < 1e-9);
         let fee = notional.apply_bps(10).unwrap(); // 10 bps = 0.1%
         assert!((fee.to_f64() - 1.296225).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rejects_i64_max_float_saturation_boundary() {
+        let edge = 9_223_372_036_854_775_808.0_f64 / SCALE_F64;
+        assert!(matches!(Price::from_f64(edge), Err(DeltaError::ArithmeticOverflow(_))));
+        assert!(matches!(Qty::from_f64(edge), Err(DeltaError::ArithmeticOverflow(_))));
     }
 }

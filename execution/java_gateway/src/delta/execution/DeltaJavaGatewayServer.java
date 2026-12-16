@@ -96,6 +96,7 @@ public final class DeltaJavaGatewayServer {
 
                         OrderBook book = books.computeIfAbsent(symbol, OrderBook::new);
                         var reports = book.match(event);
+                        ringBuffer.setConsumerSequence(seq);
 
                         StringBuilder resp = new StringBuilder("MATCH_OK " + reports.size() + "\n");
                         for (var r : reports) {

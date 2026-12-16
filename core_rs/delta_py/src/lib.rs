@@ -142,10 +142,20 @@ impl PyBarAggregator {
     #[new]
     fn new(symbol_id: u32, rule: &str, threshold: f64) -> PyResult<Self> {
         let r = match rule.to_ascii_lowercase().as_str() {
-            "time_ns" => BarRule::TimeNs(threshold as i64),
+            "time_ns" => {
+                if !threshold.is_finite() || threshold <= 0.0 || threshold >= 9_223_372_036_854_775_808.0 {
+                    return Err(PyValueError::new_err("time_ns threshold must be finite positive i64"));
+                }
+                BarRule::TimeNs(threshold as i64)
+            }
             "volume" => BarRule::Volume(Qty::from_f64_positive(threshold).map_err(to_py_err)?),
             "dollar" => BarRule::Dollar(Money::from_f64(threshold).map_err(to_py_err)?),
-            "imbalance" => BarRule::TickImbalance(threshold as i64),
+            "imbalance" => {
+                if !threshold.is_finite() || threshold <= 0.0 || threshold >= 9_223_372_036_854_775_808.0 {
+                    return Err(PyValueError::new_err("imbalance threshold must be finite positive i64"));
+                }
+                BarRule::TickImbalance(threshold as i64)
+            }
             _ => return Err(PyValueError::new_err(format!("unknown bar rule: {rule}"))),
         };
         Ok(Self {

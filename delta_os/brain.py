@@ -132,7 +132,7 @@ class DeltaBrain:
     """
 
     def __init__(self, data_router: Optional[DataRouter] = None):
-        self.data_router = data_router or DataRouter()
+        self.data_router = data_router or DataRouter(allow_synthetic=False)
         # Legacy in-memory map kept for backward compat; keys now live in
         # the AES vault (see set_api_key) with env fallback in get_key_status.
         self.api_keys: Dict[str, str] = {}
@@ -1157,16 +1157,49 @@ class VolTargetedMomentumStrategy:
             )
 
         # Dynamic Ticker Extraction & Quantitative Breakdown
+        alias_map = {
+            "TESLA": "TSLA",
+            "NVIDIA": "NVDA",
+            "APPLE": "AAPL",
+            "MICROSOFT": "MSFT",
+            "AMAZON": "AMZN",
+            "GOOGLE": "GOOGL",
+            "ALPHABET": "GOOGL",
+            "META": "META",
+            "FACEBOOK": "META",
+            "NETFLIX": "NFLX",
+            "INTEL": "INTC",
+            "COINBASE": "COIN",
+            "PALANTIR": "PLTR",
+            "BSE": "BSE.NS",
+            "RELIANCE": "RELIANCE.NS",
+            "TCS": "TCS.NS",
+            "INFOSYS": "INFY.NS",
+            "HDFC": "HDFCBANK.NS",
+            "NIFTY": "^NSEI",
+            "SENSEX": "^BSESN",
+        }
         target_sym = None
-        for s in ["NVDA", "AAPL", "MSFT", "SPY", "QQQ", "TSLA", "AMZN", "GOOGL", "META", "AMD", "NFLX", "COIN", "PLTR", "INTC", "BRK", "JPM"]:
-            if re.search(rf"\b{s}\b", prompt, re.IGNORECASE):
-                target_sym = s
+        for alias, mapped in alias_map.items():
+            if re.search(rf"\b{re.escape(alias)}\b", prompt, re.IGNORECASE):
+                target_sym = mapped
                 break
+
+        if not target_sym:
+            for s in ["NVDA", "AAPL", "MSFT", "SPY", "QQQ", "TSLA", "AMZN", "GOOGL", "META", "AMD", "NFLX", "COIN", "PLTR", "INTC", "BRK", "JPM"]:
+                if re.search(rf"\b{s}\b", prompt, re.IGNORECASE):
+                    target_sym = s
+                    break
 
         if not target_sym:
             dollar_match = re.findall(r"\$([A-Za-z]{1,5})\b", prompt)
             if dollar_match:
                 target_sym = dollar_match[0].upper()
+
+        if not target_sym:
+            stripped = prompt.strip()
+            if re.fullmatch(r"[A-Za-z\^][A-Za-z0-9\.\-]{0,11}", stripped):
+                target_sym = stripped.upper()
 
         if target_sym:
             sym = target_sym

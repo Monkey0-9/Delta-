@@ -76,7 +76,8 @@ void sweep_sell(Book* b, Node& in, std::vector<Fill>& out) {
     }
 }
 
-bool cancel_in(auto& levels, uint64_t id) {
+template <typename Levels>
+bool cancel_in(Levels& levels, uint64_t id) {
     for (auto it = levels.begin(); it != levels.end();) {
         auto& dq = it->second;
         for (auto n = dq.begin(); n != dq.end(); ++n) {

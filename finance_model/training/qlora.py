@@ -183,6 +183,7 @@ def train_sft(
     gradient_accumulation_steps: int = 1,
     max_seq_length: int = 256,
     use_qlora: bool = True,
+    eval_dataset: Dataset | None = None,
 ) -> dict[str, Any]:
 
     if len(dataset) == 0:
@@ -219,6 +220,11 @@ def train_sft(
         dataset,
         tokenizer,
         config.max_seq_length,
+    )
+    tokenized_eval = (
+        _tokenize_dataset(eval_dataset, tokenizer, config.max_seq_length)
+        if eval_dataset is not None and len(eval_dataset) > 0
+        else None
     )
 
     model, actual_qlora = _load_model(config)
@@ -263,17 +269,19 @@ def train_sft(
         model=model,
         args=training_args,
         train_dataset=tokenized_dataset,
+        eval_dataset=tokenized_eval,
         processing_class=tokenizer,
     )
 
     result = trainer.train()
+    eval_metrics = trainer.evaluate() if tokenized_eval is not None else {}
 
     trainer.save_model(config.output_dir)
     tokenizer.save_pretrained(config.output_dir)
 
     # Stage-2 L6 per-run manifest: dataset/model/tokenizer/config/seed/hw/precision.
     write_run_manifest(config, dataset, actual_qlora, _use_fp16, _use_bf16)
-    return _train_return_payload(config, dataset, result, actual_qlora)
+    return _train_return_payload(config, dataset, result, actual_qlora, eval_metrics)
 
 def write_run_manifest(config: TrainingConfig, dataset: Dataset,
                        actual_qlora: bool, use_fp16: bool, use_bf16: bool) -> Path:
@@ -311,8 +319,8 @@ def write_run_manifest(config: TrainingConfig, dataset: Dataset,
 
 
 def _train_return_payload(config: TrainingConfig, dataset: Dataset, result: object,
-                          actual_qlora: bool) -> dict:
-    return {
+                          actual_qlora: bool, eval_metrics: dict[str, Any] | None = None) -> dict:
+    payload = {
         "output_dir": config.output_dir,
         "model_name": config.model_name,
         "device": "cuda" if cuda_available() else "cpu",
@@ -325,3 +333,6 @@ def _train_return_payload(config: TrainingConfig, dataset: Dataset, result: obje
             None,
         ),
     }
+    if eval_metrics and "eval_loss" in eval_metrics:
+        payload["eval_loss"] = float(eval_metrics["eval_loss"])
+    return payload

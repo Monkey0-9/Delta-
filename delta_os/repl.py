@@ -12,6 +12,8 @@ session. Ctrl+K / Ctrl+M are terminal-level; use /kill and /manual here
 """
 from __future__ import annotations
 
+from delta_os.osint.models import format_optional
+
 from datetime import datetime, timezone
 import difflib
 import os
@@ -169,7 +171,7 @@ HELP = {
 class Terminal:
     safety: SafetyState = field(default_factory=SafetyState)
     router: BrokerRouter = field(default_factory=BrokerRouter)
-    data: DataRouter = field(default_factory=DataRouter)
+    data: DataRouter = field(default_factory=lambda: DataRouter(allow_synthetic=False))
     models: ModelGateway = field(default_factory=ModelGateway)
     brain: DeltaBrain = field(default_factory=DeltaBrain)
     sentinel: DeltaSentinel | None = None
@@ -1941,8 +1943,8 @@ class Terminal:
             m = MacroIntelligenceEngine().get_macro_backdrop()
             lines = [
                 f"=== OSINT MACROECONOMIC REGIME ===",
-                f"Regime: {m.volatility_regime} · VIX: {m.vix:.1f} · Fed Funds: {m.fed_funds_rate:.2f}%",
-                f"US 10Y: {m.us10y_yield:.2f}% · US 2Y: {m.us2y_yield:.2f}% · Spread: {m.yield_spread_10y_2y:+.2f}%",
+                f"Regime: {m.volatility_regime} · VIX: {format_optional(m.vix, '.1f')} · Fed Funds: {format_optional(m.fed_funds_rate, '.2f')}%",
+                f"US 10Y: {format_optional(m.us10y_yield, '.2f')}% · US 2Y: {format_optional(m.us2y_yield, '.2f')}% · Spread: {format_optional(m.yield_spread_10y_2y, '+.2f')}%",
                 f"Analysis: {m.macro_commentary}",
             ]
             return "\n".join(lines)

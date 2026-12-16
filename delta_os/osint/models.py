@@ -10,9 +10,7 @@ Institutional-grade data structures for:
 """
 from __future__ import annotations
 
-import json
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
 
@@ -42,7 +40,7 @@ class OsintEntityInfo:
     website: str
     market_cap_tier: str  # MEGA | LARGE | MID | SMALL | MICRO
     key_executives: List[Dict[str, str]] = field(default_factory=list)
-    auditor: str = "PwC / EY / Deloitte / KPMG"
+    auditor: str = "UNAVAILABLE"
     provenance: str = OsintProvenance.SEC_EDGAR
 
 
@@ -51,12 +49,17 @@ class InsiderTransaction:
     filer_name: str
     title: str  # e.g., CEO, CFO, Director, 10% Owner
     transaction_type: str  # BUY | SELL | OPTION_EXERCISE | GRANT
-    shares: int
-    price: float
-    total_value: float
+    shares: float
+    price: Optional[float]
+    total_value: Optional[float]
     filing_date: str  # t_published
     transaction_date: str  # t_event
     provenance: str = OsintProvenance.SEC_EDGAR
+
+    accession_number: str = ""
+    document_url: str = ""
+    security_type: str = ""
+    transaction_code: str = ""
 
 
 @dataclass(frozen=True)
@@ -92,17 +95,18 @@ class OsintNewsItem:
 @dataclass(frozen=True)
 class OsintMacroData:
     as_of: str
-    us10y_yield: float
-    us2y_yield: float
-    yield_spread_10y_2y: float
-    is_curve_inverted: bool
-    fed_funds_rate: float
-    vix: float
+    us10y_yield: Optional[float]
+    us2y_yield: Optional[float]
+    yield_spread_10y_2y: Optional[float]
+    is_curve_inverted: Optional[bool]
+    fed_funds_rate: Optional[float]
+    vix: Optional[float]
     volatility_regime: str  # LOW_VOL_EXPANSION | NORMAL | ELEVATED_RISK | CRISIS_PANIC
-    cpi_yoy: float
-    dxy_index: float
+    cpi_yoy: Optional[float]
+    dxy_index: Optional[float]
     macro_commentary: str
     provenance: str = OsintProvenance.FRED_MACRO
+    observations: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -180,8 +184,8 @@ class OsintDossier:
             lines.append(f"  [3] INSIDER ACTIVITY & OWNERSHIP (Form 4 Filings: {len(self.insider_trades)})")
             for it in self.insider_trades[:3]:
                 sign = "+" if it.transaction_type == "BUY" else ("-" if it.transaction_type == "SELL" else "~")
-                val_str = f"${it.total_value:,.0f}" if it.total_value > 0 else "Grant/Option"
-                lines.append(f"      • {it.filing_date} | {it.filer_name} ({it.title}): {sign}{it.shares:,} shares @ ${it.price:.2f} ({val_str})")
+                val_str = f"${format_optional(it.total_value, ',.0f')}" if it.total_value is not None else "UNAVAILABLE"
+                lines.append(f"      • {it.filing_date} | {it.filer_name} ({it.title}): {sign}{it.shares:,} shares @ ${format_optional(it.price, '.2f')} ({val_str})")
             lines.append(sub_sep)
 
         # 4. Filtered Financial News & Catalysts
@@ -201,11 +205,11 @@ class OsintDossier:
         # 5. Macroeconomic Backdrop
         if self.macro:
             m = self.macro
-            inv_badge = "[YIELD CURVE INVERTED]" if m.is_curve_inverted else "[NORMAL CURVE]"
+            inv_badge = "[YIELD CURVE INVERTED]" if m.is_curve_inverted else ("[UNAVAILABLE]" if m.is_curve_inverted is None else "[NORMAL CURVE]")
             lines.append("  [5] MACROECONOMIC BACKDROP (FRED & Treasury Yields)")
-            lines.append(f"      Regime: {m.volatility_regime} · VIX: {m.vix:.1f} · Fed Funds: {m.fed_funds_rate:.2f}%")
-            lines.append(f"      US 10Y: {m.us10y_yield:.2f}% · US 2Y: {m.us2y_yield:.2f}% · Spread: {m.yield_spread_10y_2y:+.2f}% {inv_badge}")
-            lines.append(f"      Inflation (CPI YoY): {m.cpi_yoy:.1f}% · Dollar Index (DXY): {m.dxy_index:.1f}")
+            lines.append(f"      Regime: {m.volatility_regime} · VIX: {format_optional(m.vix, '.1f')} · Fed Funds: {format_optional(m.fed_funds_rate, '.2f')}%")
+            lines.append(f"      US 10Y: {format_optional(m.us10y_yield, '.2f')}% · US 2Y: {format_optional(m.us2y_yield, '.2f')}% · Spread: {format_optional(m.yield_spread_10y_2y, '+.2f')}% {inv_badge}")
+            lines.append(f"      Inflation (CPI YoY): {format_optional(m.cpi_yoy, '.1f')}% · Dollar Index (DXY): {format_optional(m.dxy_index, '.1f')}")
             lines.append(f"      Analysis: {m.macro_commentary}")
             lines.append(sub_sep)
 
@@ -267,7 +271,7 @@ class OsintDossier:
                 "| :--- | :--- | :--- | :---: | :---: | :---: | :---: |",
             ])
             for it in self.insider_trades:
-                lines.append(f"| {it.filing_date} | {it.filer_name} | {it.title} | {it.transaction_type} | {it.shares:,} | ${it.price:.2f} | ${it.total_value:,.0f} |")
+                lines.append(f"| {it.filing_date} | {it.filer_name} | {it.title} | {it.transaction_type} | {it.shares:,} | ${format_optional(it.price, '.2f')} | ${format_optional(it.total_value, ',.0f')} |")
 
         lines.extend([
             "",
@@ -286,9 +290,9 @@ class OsintDossier:
                 "",
                 "## 5. Macroeconomic Backdrop",
                 f"- **Regime**: `{m.volatility_regime}`",
-                f"- **VIX**: `{m.vix:.1f}` | **Fed Funds**: `{m.fed_funds_rate:.2f}%`",
-                f"- **US 10Y**: `{m.us10y_yield:.2f}%` | **US 2Y**: `{m.us2y_yield:.2f}%` | **Spread**: `{m.yield_spread_10y_2y:+.2f}%`",
-                f"- **Curve Inversion**: `{'YES (Inversion Warning)' if m.is_curve_inverted else 'NO (Normal Upward Sloping)'}`",
+                f"- **VIX**: `{format_optional(m.vix, '.1f')}` | **Fed Funds**: `{format_optional(m.fed_funds_rate, '.2f')}%`",
+                f"- **US 10Y**: `{format_optional(m.us10y_yield, '.2f')}%` | **US 2Y**: `{format_optional(m.us2y_yield, '.2f')}%` | **Spread**: `{format_optional(m.yield_spread_10y_2y, '+.2f')}%`",
+                f"- **Curve Inversion**: `{'YES (Inversion Warning)' if m.is_curve_inverted else ('UNAVAILABLE' if m.is_curve_inverted is None else 'NO (Non-inverted)')}`",
                 f"- **Macro Context**: {m.macro_commentary}",
             ])
 
@@ -322,3 +326,8 @@ __all__ = [
     "OsintSocialSentiment",
     "OsintDossier",
 ]
+
+
+def format_optional(value: Optional[float], spec: str) -> str:
+    """Render absent provider values without inventing a numeric default."""
+    return "UNAVAILABLE" if value is None else format(value, spec)

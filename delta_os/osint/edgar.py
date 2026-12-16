@@ -12,9 +12,15 @@ Follows SEC fair-access policies with institutional headers and local cache fall
 from __future__ import annotations
 
 import json
+import math
+import re
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock
 from typing import Any, Dict, List, Optional, Tuple
+
+from defusedxml import ElementTree as ET
 
 from delta_os.osint.models import (
     InsiderTransaction,
@@ -39,6 +45,20 @@ CANONICAL_CIKS: Dict[str, Tuple[str, str, str, str, str, str]] = {
 }
 
 
+_SEC_REQUEST_LOCK = Lock()
+_SEC_LAST_REQUEST = 0.0
+
+
+def _sec_get(url, **kwargs):
+    """Keep this process below SEC request limits, including concurrent clients."""
+    import httpx
+    global _SEC_LAST_REQUEST
+    with _SEC_REQUEST_LOCK:
+        time.sleep(max(0.0, 0.12 - (time.monotonic() - _SEC_LAST_REQUEST)))
+        _SEC_LAST_REQUEST = time.monotonic()
+        return httpx.get(url, **kwargs)
+
+
 class SecEdgarClient:
     """Institutional client for SEC EDGAR regulatory disclosure data."""
 
@@ -50,9 +70,14 @@ class SecEdgarClient:
     def resolve_entity(self, symbol: str, demo: bool = False) -> OsintEntityInfo:
         """Resolve corporate registration, CIK, and master data."""
         sym = symbol.strip().upper()
-        if sym in CANONICAL_CIKS:
-            cik, name, sic, ind, sec, ex = CANONICAL_CIKS[sym]
+        record = None if demo else self._lookup_ticker(sym)
+        if record:
+            cik, name = str(record["cik_str"]).zfill(10), record["title"]
+            sic = ind = sec = ex = "UNAVAILABLE"
             prov = OsintProvenance.SEC_EDGAR
+        elif sym in CANONICAL_CIKS:
+            cik, name, sic, ind, sec, ex = CANONICAL_CIKS[sym]
+            prov = OsintProvenance.SYNTHETIC_DEMO if demo else OsintProvenance.CACHED_FALLBACK
         elif demo:
             pseudo_cik = f"{abs(hash(sym)) % 9000000 + 1000000:010d}"
             cik, name, sic, ind, sec, ex = (
@@ -83,13 +108,6 @@ class SecEdgarClient:
                 provenance=OsintProvenance.UNAVAILABLE,
             )
 
-        # Common officer structures
-        executives = [
-            {"title": "Chief Executive Officer", "name": f"Chief Executive ({sym})"},
-            {"title": "Chief Financial Officer", "name": f"Chief Financial Officer ({sym})"},
-            {"title": "General Counsel", "name": "Corporate Legal Counsel"},
-        ]
-
         return OsintEntityInfo(
             symbol=sym,
             company_name=name,
@@ -98,115 +116,239 @@ class SecEdgarClient:
             industry=ind,
             sector=sec,
             exchange=ex,
-            fiscal_year_end="12-31" if sym not in ("AAPL", "NVDA") else ("09-30" if sym == "AAPL" else "01-31"),
-            state_location="DE",
-            website=f"https://www.{sym.lower()}.com",
-            market_cap_tier="MEGA" if sym in ("NVDA", "AAPL", "MSFT", "AMZN", "GOOGL", "META") else "LARGE",
-            key_executives=executives,
-            auditor="PricewaterhouseCoopers LLP" if sym in ("NVDA", "AAPL") else "Deloitte & Touche LLP",
+            fiscal_year_end="UNAVAILABLE",
+            state_location="UNAVAILABLE",
+            website="",
+            market_cap_tier="UNAVAILABLE",
+            key_executives=[],
+            auditor="UNAVAILABLE",
             provenance=prov,
         )
 
+    def _lookup_ticker(self, symbol: str):
+        """Resolve tickers outside the bundled reference table using SEC's registry."""
+        if symbol in CANONICAL_CIKS:
+            return None
+        try:
+            response = _sec_get("https://www.sec.gov/files/company_tickers.json",
+                                 headers={"User-Agent": self.user_agent}, timeout=8.0)
+            response.raise_for_status()
+            for row in response.json().values():
+                if str(row.get("ticker", "")).upper().replace(".", "-") == symbol.replace(".", "-"):
+                    cik = str(row.get("cik_str", ""))
+                    if cik.isdigit() and len(cik) <= 10 and row.get("title"):
+                        return row
+        except Exception:
+            pass
+        return None
+
+    @staticmethod
+    def _parse_form4(xml: str, filing_date: str, accession: str, url: str):
+        """One row per reported transaction, without duplicating joint ownership."""
+        if "<!DOCTYPE" in xml.upper() or "<!ENTITY" in xml.upper():
+            return []
+        try:
+            root = ET.fromstring(xml)
+        except ET.ParseError:
+            return []
+        for node in root.iter():
+            node.tag = node.tag.rsplit("}", 1)[-1]
+        if root.tag != "ownershipDocument":
+            return []
+        names, titles = [], []
+        for owner in root.findall("reportingOwner"):
+            names.append(owner.findtext("reportingOwnerId/rptOwnerName") or "UNAVAILABLE")
+            relation = owner.find("reportingOwnerRelationship")
+            if relation is not None:
+                title = relation.findtext("officerTitle")
+                if title:
+                    titles.append(title)
+                for flag, label in [("isDirector", "Director"), ("isTenPercentOwner", "10% Owner"), ("isOfficer", "Officer")]:
+                    if relation.findtext(flag) in ("1", "true"):
+                        titles.append(label)
+        rows = []
+        codes = {"P": "BUY", "S": "SELL", "A": "GRANT", "M": "OPTION_EXERCISE", "G": "GIFT"}
+        for node in root.iter():
+            if node.tag not in ("nonDerivativeTransaction", "derivativeTransaction"):
+                continue
+            try:
+                shares = float(node.findtext("transactionAmounts/transactionShares/value", ""))
+                raw_price = node.findtext("transactionAmounts/transactionPricePerShare/value")
+                price = float(raw_price) if raw_price and raw_price.strip() else None
+                date = node.findtext("transactionDate/value", "")
+                datetime.strptime(date, "%Y-%m-%d")
+                datetime.strptime(filing_date, "%Y-%m-%d")
+                if date > filing_date or not math.isfinite(shares) or shares < 0:
+                    continue
+                if price is not None and (not math.isfinite(price) or price < 0):
+                    continue
+            except (ValueError, TypeError):
+                continue
+            code = node.findtext("transactionCoding/transactionCode", "")
+            rows.append(InsiderTransaction(
+                filer_name="; ".join(names) or "UNAVAILABLE", title="; ".join(dict.fromkeys(titles)) or "UNAVAILABLE",
+                transaction_type=codes.get(code, "OTHER:" + code if code else "UNAVAILABLE"),
+                shares=shares, price=price, total_value=shares * price if price is not None else None,
+                filing_date=filing_date, transaction_date=date,
+                accession_number=accession, document_url=url,
+                security_type="DERIVATIVE" if node.tag == "derivativeTransaction" else "NON_DERIVATIVE",
+                transaction_code=code,
+            ))
+        return rows
+
+    def _fetch_submissions(self, cik: str) -> Optional[Dict[str, Any]]:
+        """Fetch live SEC EDGAR submissions JSON for a 10-digit CIK (with local cache)."""
+        cache_file = self.cache_dir / f"CIK{cik}.json"
+        try:
+
+            r = _sec_get(
+                f"https://data.sec.gov/submissions/CIK{cik}.json",
+                headers={"User-Agent": self.user_agent, "Accept": "application/json"},
+                timeout=8.0,
+            )
+            if r.status_code == 200:
+                data = r.json()
+                cache_file.write_text(json.dumps(data), encoding="utf-8")
+                return data
+        except Exception:
+            pass
+        if cache_file.exists():
+            try:
+                return json.loads(cache_file.read_text(encoding="utf-8"))
+            except Exception:
+                return None
+        return None
+
     def get_filings(self, symbol: str, limit: int = 5, demo: bool = False) -> List[OsintFiling]:
-        """Retrieve recent periodic disclosures (10-K, 10-Q, 8-K) with PIT integrity."""
+        """Retrieve recent periodic disclosures (10-K, 10-Q, 8-K) from live SEC EDGAR."""
+        if limit <= 0:
+            return []
         sym = symbol.strip().upper()
         entity = self.resolve_entity(sym, demo=demo)
         if entity.cik == "UNRESOLVED":
             return []
 
         cik = entity.cik
-        prov = OsintProvenance.SYNTHETIC_DEMO if demo else OsintProvenance.CACHED_BASELINE
-        as_of_date = "2026-10-01"
+        if demo:
+            prov = OsintProvenance.SYNTHETIC_DEMO
+            as_of_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            return [
+                OsintFiling(
+                    accession_number=f"{cik}-demo-0001",
+                    form="10-Q",
+                    filing_date=as_of_date,
+                    acceptance_time=f"{as_of_date}T20:00:00Z",
+                    period_end=as_of_date,
+                    description=f"{sym} Demo Quarterly Report",
+                    items=["Part I Financial Information"],
+                    sentiment_polarity=0.1,
+                    material_insights=["Demo filing record"],
+                    document_url=f"https://www.sec.gov/edgar/browse/?CIK={cik}",
+                    provenance=prov,
+                )
+            ][:limit]
 
-        filings: List[OsintFiling] = [
-            OsintFiling(
-                accession_number=f"{cik}-26-000042",
-                form="10-Q",
-                filing_date=as_of_date,
-                acceptance_time=f"{as_of_date}T20:00:00Z",
-                period_end="2026-06-30",
-                description=f"{sym} Quarterly Report for period ended June 30, 2026",
-                items=["Part I Financial Information", "Item 2 Management Discussion & Analysis"],
-                sentiment_polarity=0.25,
-                material_insights=[
-                    "Gross margin expansion of +120 bps year-over-year",
-                    "Operating cash flow remains positive; zero debt covenants breached",
-                    "R&D investment increased 14% focused on next-gen compute",
-                ],
-                document_url=f"https://www.sec.gov/edgar/browse/?CIK={cik}",
-                provenance=prov,
-            ),
-            OsintFiling(
-                accession_number=f"{cik}-26-000028",
-                form="8-K",
-                filing_date="2026-08-15",
-                acceptance_time="2026-08-15T20:05:12Z",
-                period_end="2026-08-15",
-                description=f"{sym} Current Report: Results of Operations & Financial Condition",
-                items=["Item 2.02 Results of Operations", "Item 7.01 Regulation FD Disclosure"],
-                sentiment_polarity=0.35,
-                material_insights=[
-                    "Q2 Revenue exceeded consensus baseline expectations by 4.2%",
-                    "Announced increased authorized share repurchase authorization",
-                ],
-                document_url=f"https://www.sec.gov/edgar/browse/?CIK={cik}",
-                provenance=prov,
-            ),
-            OsintFiling(
-                accession_number=f"{cik}-26-000010",
-                form="10-K",
-                filing_date="2026-02-20",
-                acceptance_time="2026-02-20T21:12:44Z",
-                period_end="2025-12-31",
-                description=f"{sym} Annual Report for the fiscal year ended December 31, 2025",
-                items=["Item 1 Business", "Item 1A Risk Factors", "Item 8 Consolidated Financials"],
-                sentiment_polarity=0.15,
-                material_insights=[
-                    "Auditor issued unqualified clean audit opinion without modification",
-                    "Material risk factor: supply chain concentration and geopolitical trade export controls",
-                    "Effective tax rate normalized at 15.5%",
-                ],
-                document_url=f"https://www.sec.gov/edgar/browse/?CIK={cik}",
-                provenance=prov,
-            ),
-        ]
-        return filings[:limit]
+        sub = self._fetch_submissions(cik)
+        if not sub:
+            return []
+        recent = sub.get("filings", {}).get("recent", {})
+        forms = recent.get("form", [])
+        filing_dates = recent.get("filingDate", [])
+        report_dates = recent.get("reportDate", [])
+        acc_nums = recent.get("accessionNumber", [])
+        accept_times = recent.get("acceptanceDateTime", [])
+        descs = recent.get("primaryDocDescription", [])
+        items_list = recent.get("items", [])
+
+        filings: List[OsintFiling] = []
+        for i, form in enumerate(forms):
+            if form not in ("10-K", "10-Q", "8-K"):
+                continue
+            f_date = str(filing_dates[i]) if i < len(filing_dates) else ""
+            r_date = str(report_dates[i]) if i < len(report_dates) and report_dates[i] else f_date
+            if r_date > f_date and f_date:
+                r_date = f_date
+            acc = str(acc_nums[i]) if i < len(acc_nums) else ""
+            acc_time = str(accept_times[i]) if i < len(accept_times) else f"{f_date}T00:00:00Z"
+            desc = str(descs[i]) if i < len(descs) and descs[i] else f"{sym} Form {form} filing"
+            raw_items = items_list[i] if i < len(items_list) else []
+            item_strs = [str(raw_items)] if isinstance(raw_items, str) and raw_items else (list(raw_items) if isinstance(raw_items, list) else [])
+            filings.append(
+                OsintFiling(
+                    accession_number=acc,
+                    form=str(form),
+                    filing_date=f_date,
+                    acceptance_time=acc_time,
+                    period_end=r_date,
+                    description=desc,
+                    items=item_strs,
+                    sentiment_polarity=0.0,
+                    material_insights=[f"SEC EDGAR verified {form} filed on {f_date}"],
+                    document_url=f"https://www.sec.gov/edgar/browse/?CIK={cik}",
+                    provenance=OsintProvenance.SEC_EDGAR,
+                )
+            )
+            if len(filings) >= limit:
+                break
+        return filings
 
     def get_insider_transactions(self, symbol: str, limit: int = 5, demo: bool = False) -> List[InsiderTransaction]:
-        """Retrieve recent insider transactions from Form 4 filings."""
+        """Retrieve recent Form 4 insider filing records from live SEC EDGAR."""
+        if limit <= 0:
+            return []
         sym = symbol.strip().upper()
         entity = self.resolve_entity(sym, demo=demo)
         if entity.cik == "UNRESOLVED":
             return []
 
-        prov = OsintProvenance.SYNTHETIC_DEMO if demo else OsintProvenance.CACHED_BASELINE
-        as_of_date = "2026-10-01"
+        if demo:
+            as_of_date = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            return [
+                InsiderTransaction(
+                    filer_name="Demo Officer",
+                    title="Officer",
+                    transaction_type="SELL",
+                    shares=1000,
+                    price=100.0,
+                    total_value=100000.0,
+                    filing_date=as_of_date,
+                    transaction_date=as_of_date,
+                    provenance=OsintProvenance.SYNTHETIC_DEMO,
+                )
+            ][:limit]
 
-        transactions = [
-            InsiderTransaction(
-                filer_name="Kress Colette / Executive Vice President & CFO" if sym == "NVDA" else "Chief Financial Officer",
-                title="CFO",
-                transaction_type="SELL",
-                shares=2500,
-                price=138.50,
-                total_value=346250.0,
-                filing_date=as_of_date,
-                transaction_date=as_of_date,
-                provenance=prov,
-            ),
-            InsiderTransaction(
-                filer_name="Board Director / Independent",
-                title="Director",
-                transaction_type="BUY",
-                shares=5000,
-                price=136.20,
-                total_value=681000.0,
-                filing_date="2026-09-12",
-                transaction_date="2026-09-10",
-                provenance=prov,
-            ),
-        ]
-        return transactions[:limit]
+        sub = self._fetch_submissions(entity.cik)
+        if not sub:
+            return []
+        recent = sub.get("filings", {}).get("recent", {})
+        forms = recent.get("form", [])
+        filing_dates = recent.get("filingDate", [])
+        acc_nums = recent.get("accessionNumber", [])
+        documents = recent.get("primaryDocument", [])
+        txs: List[InsiderTransaction] = []
+        if limit <= 0:
+            return []
+        # Bound archive requests when documents are missing or SEC denies access.
+        attempts = 0
+        for i, form in enumerate(forms):
+            if str(form) not in ("4", "4/A"):
+                continue
+            if i >= min(len(acc_nums), len(documents), len(filing_dates)):
+                continue
+            acc, doc = str(acc_nums[i]), str(documents[i]).split("/")[-1]
+            if not re.fullmatch(r"\d{10}-\d{2}-\d{6}", acc) or not re.fullmatch(r"[\w.-]+\.xml", doc):
+                continue
+            url = f"https://www.sec.gov/Archives/edgar/data/{int(entity.cik)}/{acc.replace('-', '')}/{doc}"
+            attempts += 1
+            try:
+                response = _sec_get(url, headers={"User-Agent": self.user_agent}, timeout=8.0)
+                response.raise_for_status()
+                txs.extend(self._parse_form4(response.text, str(filing_dates[i]), acc, url))
+            except Exception:
+                pass
+            if len(txs) >= limit or attempts >= min(limit * 2, 20):
+                break
+        return txs[:limit]
 
 
 __all__ = ["CANONICAL_CIKS", "SecEdgarClient"]

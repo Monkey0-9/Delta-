@@ -141,9 +141,11 @@ class DataRouter:
     """Fail-soft dispatcher for the terminal. Badges mandatory."""
 
     def __init__(self, cache: FrameCache | None = None,
-                 synth_seed: int = 7) -> None:
+                 synth_seed: int = 7,
+                 allow_synthetic: bool = True) -> None:
         self.cache = cache or FrameCache()
         self.synth_seed = synth_seed
+        self.allow_synthetic = allow_synthetic
 
     def quote(self, symbol: str, days: int = 180) -> QuoteFrame:
         sym = symbol.strip().upper()
@@ -167,6 +169,8 @@ class DataRouter:
             return QuoteFrame(cached.frame,
                               Provenance("TIER3-CACHE", "[STALE DATA]", sym, now,
                                          FRESH_TTL_S + 1.0))
+        if not self.allow_synthetic:
+            raise RuntimeError(f"Live market data unavailable for {sym} (synthetic fallback disabled).")
         return QuoteFrame(_synthetic(sym, days, self.synth_seed),
                           Provenance("TIER3-SYNTH", "[SYNTHETIC SIMULATION ONLY]",
                                      sym, now))

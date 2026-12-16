@@ -3,7 +3,7 @@
 use delta_book::OrderBook;
 use delta_types::{
     ClientOrderId, DeltaError, FeeSchedule, Fill, Money, Order, OrderStatus, OrderType, Position,
-    Price, Qty, RiskLimits, Side, SymbolId, TimestampNs, SCALE_I128,
+    Price, Qty, RejectReason, RiskLimits, Side, SymbolId, TimestampNs, SCALE_I128,
 };
 use std::collections::{HashMap, HashSet, VecDeque};
 
@@ -47,11 +47,7 @@ impl RiskGate {
         current_drawdown_bps: i64,
     ) -> Result<(), DeltaError> {
         if self.halted {
-            return Err(DeltaError::RiskRejected(
-                self.halt_reason
-                    .clone()
-                    .unwrap_or_else(|| "kill_switch_active".to_string()),
-            ));
+            return Err(DeltaError::RiskRejected(RejectReason::KillSwitchActive));
         }
 
         if order.qty.0 <= 0 {
@@ -62,26 +58,22 @@ impl RiskGate {
         if let Some(mkt_ts) = last_market_ts_ns {
             let age = order.ts_ns.saturating_sub(mkt_ts);
             if age > self.limits.max_staleness_ns {
-                return Err(DeltaError::RiskRejected(format!(
-                    "stale market data: age={age}ns > max={}ns",
-                    self.limits.max_staleness_ns
-                )));
+                return Err(DeltaError::RiskRejected(RejectReason::StaleMarketData {
+                    age_ns: age,
+                    max_ns: self.limits.max_staleness_ns,
+                }));
             }
         } else {
-            return Err(DeltaError::RiskRejected(
-                "no market data observed prior to order".to_string(),
-            ));
+            return Err(DeltaError::RiskRejected(RejectReason::NoMarketData));
         }
 
         // Drawdown circuit breaker
         if current_drawdown_bps > self.limits.max_drawdown_bps {
-            self.trigger_kill_switch(format!(
-                "max drawdown breached: {current_drawdown_bps}bps > {}bps",
-                self.limits.max_drawdown_bps
-            ));
-            return Err(DeltaError::RiskRejected(
-                self.halt_reason.clone().unwrap_or_default(),
-            ));
+            self.trigger_kill_switch("max_drawdown_breached");
+            return Err(DeltaError::RiskRejected(RejectReason::DrawdownBreached {
+                current_bps: current_drawdown_bps,
+                max_bps: self.limits.max_drawdown_bps,
+            }));
         }
 
         // Sliding 1-second rate limiter
@@ -94,41 +86,28 @@ impl RiskGate {
             }
         }
         if self.recent_order_ts_ns.len() >= self.limits.max_orders_per_sec as usize {
-            return Err(DeltaError::RiskRejected(format!(
-                "order rate limit exceeded: >= {} orders/sec",
-                self.limits.max_orders_per_sec
-            )));
+            return Err(DeltaError::RiskRejected(RejectReason::RateLimitExceeded {
+                max_per_sec: self.limits.max_orders_per_sec,
+            }));
         }
 
         // Max position check
         let signed_delta = Qty(order.qty.0.saturating_mul(order.side.sign()));
         let projected_pos = current_pos_qty.checked_add(signed_delta)?;
         if projected_pos.abs().0 > self.limits.max_position_qty.0 {
-            return Err(DeltaError::RiskRejected(format!(
-                "projected position {} exceeds max {}",
-                projected_pos.to_f64(),
-                self.limits.max_position_qty.to_f64()
-            )));
+            return Err(DeltaError::RiskRejected(RejectReason::MaxPositionExceeded));
         }
 
         // Max order notional check
         let order_notional = Money::from_price_qty(ref_price, order.qty)?;
         if order_notional.0 > self.limits.max_order_notional.0 {
-            return Err(DeltaError::RiskRejected(format!(
-                "order notional {} exceeds max {}",
-                order_notional.to_f64(),
-                self.limits.max_order_notional.to_f64()
-            )));
+            return Err(DeltaError::RiskRejected(RejectReason::MaxOrderNotionalExceeded));
         }
 
         // Max gross exposure check
         let projected_gross = current_gross_exposure.checked_add(order_notional)?;
         if projected_gross.0 > self.limits.max_gross_exposure.0 {
-            return Err(DeltaError::RiskRejected(format!(
-                "projected gross exposure {} exceeds max {}",
-                projected_gross.to_f64(),
-                self.limits.max_gross_exposure.to_f64()
-            )));
+            return Err(DeltaError::RiskRejected(RejectReason::MaxGrossExposureExceeded));
         }
 
         self.recent_order_ts_ns.push_back(order.ts_ns);
@@ -158,8 +137,12 @@ impl SymbolSlot {
             return (dm, dg);
         }
         let px = self.last_price.unwrap_or(self.position.avg_entry_price);
-        let new_mv = (px.0 as i128) * (q as i128) / SCALE_I128;
-        let new_gross = (px.0 as i128) * (q.abs() as i128) / SCALE_I128;
+        let new_mv = Money::from_price_qty(px, self.position.qty)
+            .map(|m| m.0)
+            .unwrap_or(self.cached_mv);
+        let new_gross = Money::from_price_qty(px, self.position.qty.abs())
+            .map(|m| m.0)
+            .unwrap_or(self.cached_gross);
         let dm = new_mv - self.cached_mv;
         let dg = new_gross - self.cached_gross;
         self.cached_mv = new_mv;
@@ -380,6 +363,8 @@ impl PortfolioLedger {
 pub struct ExecutionSimulator {
     pub fee_schedule: FeeSchedule,
     pub slippage_bps: i64,
+    pub cancel_replace_latency_ns: i64,
+    pub borrow_rate_bps_per_day: i64,
     pub risk_gate: RiskGate,
     pub ledger: PortfolioLedger,
     seen_order_ids: HashSet<ClientOrderId>,
@@ -406,6 +391,8 @@ impl ExecutionSimulator {
                 taker_bps: fee_bps,
             },
             slippage_bps,
+            cancel_replace_latency_ns: 0,
+            borrow_rate_bps_per_day: 0,
             risk_gate: RiskGate::new(limits),
             ledger: PortfolioLedger::new(initial_cash)?,
             seen_order_ids: HashSet::new(),
@@ -415,6 +402,30 @@ impl ExecutionSimulator {
             global_last_ts_ns: None,
             fills: Vec::new(),
         })
+    }
+
+    pub fn with_microstructure_params(
+        mut self,
+        cancel_replace_latency_ns: i64,
+        borrow_rate_bps_per_day: i64,
+    ) -> Result<Self, DeltaError> {
+        if cancel_replace_latency_ns < 0 || borrow_rate_bps_per_day < 0 {
+            return Err(DeltaError::NegativeValue("microstructure_params"));
+        }
+        self.cancel_replace_latency_ns = cancel_replace_latency_ns;
+        self.borrow_rate_bps_per_day = borrow_rate_bps_per_day;
+        Ok(self)
+    }
+
+    /// Accrue daily short-borrow fee on short notional exposure.
+    pub fn accrue_borrow_cost(&mut self, short_notional: Money) -> Result<Money, DeltaError> {
+        if short_notional.0 <= 0 || self.borrow_rate_bps_per_day <= 0 {
+            return Ok(Money::ZERO);
+        }
+        let fee = short_notional.apply_bps(self.borrow_rate_bps_per_day)?;
+        self.ledger.cash = self.ledger.cash.checked_sub(fee)?;
+        self.ledger.total_fees = self.ledger.total_fees.checked_add(fee)?;
+        Ok(fee)
     }
 
     pub fn order_status(&self, client_order_id: ClientOrderId) -> Option<OrderStatus> {
@@ -468,7 +479,7 @@ impl ExecutionSimulator {
             .ok_or_else(|| {
                 self.order_statuses
                     .insert(order.client_order_id, OrderStatus::Rejected);
-                DeltaError::RiskRejected("no market price available for symbol".to_string())
+                DeltaError::RiskRejected(RejectReason::NoMarketData)
             })?;
         let idx = order.symbol_id as usize;
         let last_ts = if idx < DENSE_SYMBOL_LIMIT {
@@ -841,5 +852,36 @@ mod tests {
             .unwrap();
         assert_eq!(res.fill_count, 2);
         assert!(res.final_equity > 100_000.0);
+    }
+
+    #[test]
+    fn risk_gate_100k_rejections_and_negative_position_parity() {
+        let mut gate = RiskGate::new(RiskLimits::default());
+        gate.trigger_kill_switch("storm_test");
+        let order = Order {
+            client_order_id: 1,
+            symbol_id: 0,
+            ts_ns: 1_000,
+            side: Side::Buy,
+            order_type: OrderType::Market,
+            tif: delta_types::TimeInForce::Ioc,
+            qty: Qty::from_f64(1.0).unwrap(),
+            limit_price: None,
+        };
+        let px = Price::from_f64(100.0).unwrap();
+        for _ in 0..100_000 {
+            assert!(matches!(
+                gate.check_order(&order, px, Some(999), Qty::ZERO, Money::ZERO, 0),
+                Err(DeltaError::RiskRejected(RejectReason::KillSwitchActive))
+            ));
+        }
+        // Negative position MV parity with Money::from_price_qty
+        let mut slot = SymbolSlot::default();
+        slot.position.qty = Qty::from_f64(-12.3456).unwrap();
+        slot.last_price = Some(Price::from_f64(99.99).unwrap());
+        let (dm, dg) = slot.recompute_mv();
+        let expected = Money::from_price_qty(slot.last_price.unwrap(), slot.position.qty).unwrap().0;
+        assert_eq!(dm, expected);
+        assert_eq!(dg, expected.abs());
     }
 }

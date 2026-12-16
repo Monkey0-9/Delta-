@@ -120,12 +120,11 @@ def compute_features_fast(frame: pd.DataFrame, symbol: str, data_hash: str,
         hi_q = s_v.expanding(min_periods=20).quantile(0.99).to_numpy(dtype=np.float64)
         mask_q = np.isfinite(v_clean) & np.isfinite(lo_q) & np.isfinite(hi_q)
         v_clean[mask_q] = np.clip(v_clean[mask_q], lo_q[mask_q], hi_q[mask_q])
-        v = np.where(np.isfinite(v_clean), v_clean, 0.0)
-        m, _ = _R(v, 252, minp=20, ddof=0)
-        _, s = _R(v, 252, minp=20, ddof=1)
+        m, _ = _R(v_clean, 252, minp=20, ddof=0)
+        _, s = _R(v_clean, 252, minp=20, ddof=1)
         s[s == 0] = np.nan
         with np.errstate(divide="ignore", invalid="ignore"):
-            z = (v - m) / s
+            z = (v_clean - m) / s
         z[~np.isfinite(z)] = 0.0
         # rows with <20 obs stay 0 via minp (m/s NaN -> z NaN -> 0)
         feat[c] = np.clip(z, -4, 4)

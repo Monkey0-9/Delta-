@@ -70,7 +70,7 @@ def main() -> int:
     for m in ("mean_variance", "black_litterman", "hrp", "min_variance",
               "max_diversification", "cvar", "max_sharpe_tilt", "risk_parity_inv"):
         try:
-            PR.optimize({"A": 0.01, "B": 0.02}, cov, method=m)
+            PR.optimize({"A": 0.01, "B": 0.02}, cov, method=m, max_weight=0.9)
         except Exception as exc:
             failures.append(f"optimizer {m} raised: {exc}")
 

@@ -10,6 +10,8 @@ modular `delta_os.osint` package for comprehensive institutional intelligence:
 """
 from __future__ import annotations
 
+from delta_os.osint.models import format_optional
+
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -145,10 +147,10 @@ def analyze_osint_news(
     if dossier.macro:
         macro_dict = {
             "regime": dossier.macro.volatility_regime,
-            "vix": f"{dossier.macro.vix:.1f}",
-            "us10y": f"{dossier.macro.us10y_yield:.2f}%",
-            "us2y": f"{dossier.macro.us2y_yield:.2f}%",
-            "spread": f"{dossier.macro.yield_spread_10y_2y:+.2f}%",
+            "vix": f"{format_optional(dossier.macro.vix, '.1f')}",
+            "us10y": f"{format_optional(dossier.macro.us10y_yield, '.2f')}%",
+            "us2y": f"{format_optional(dossier.macro.us2y_yield, '.2f')}%",
+            "spread": f"{format_optional(dossier.macro.yield_spread_10y_2y, '+.2f')}%",
             "inverted": dossier.macro.is_curve_inverted,
         }
 
