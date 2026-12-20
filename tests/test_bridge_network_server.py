@@ -50,7 +50,18 @@ def test_bridge_healthz(bridge_server):
     assert "version" in data
 
 
-def test_bridge_json_rpc_ping_and_quote(bridge_server):
+def test_bridge_json_rpc_ping_and_quote(bridge_server, monkeypatch):
+    # Exercise the real HTTP and quote paths with deterministic provider data;
+    # a public market-data request must not control this transport test.
+    import pandas as pd
+    from types import SimpleNamespace
+    from delta_os.data_router import DataRouter
+    frame = pd.DataFrame(
+        {"open": [100.0] * 30, "high": [101.0] * 30, "low": [99.0] * 30,
+         "close": [100.0] * 30, "volume": [1000.0] * 30},
+        index=pd.date_range("2026-01-01", periods=30, tz="UTC"),
+    )
+    monkeypatch.setattr(DataRouter, "quote", lambda self, symbol: SimpleNamespace(frame=frame, provenance=None))
     url = f"{bridge_server}/rpc"
 
     # 1. Ping

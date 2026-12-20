@@ -191,27 +191,55 @@ class NewsCatalystEngine:
         verified_catalysts: List[OsintNewsItem] = []
         clickbait_count = 0
 
-        for r in raw_stream:
-            is_cb, flags = is_sensationalized(r["headline"])
-            if is_cb:
-                clickbait_count += 1
-                continue
+        def _ingest_stream(stream: List[Dict[str, str]]) -> None:
+            nonlocal clickbait_count
+            for r in stream:
+                is_cb, _ = is_sensationalized(r["headline"])
+                if is_cb:
+                    clickbait_count += 1
+                    continue
+                polarity, subj = calculate_polarity(r["headline"])
+                verified_catalysts.append(OsintNewsItem(
+                    headline=r["headline"],
+                    publisher=r["source"],
+                    timestamp=r.get("ts", now_iso),
+                    sentiment_score=polarity,
+                    subjectivity=subj,
+                    catalyst_type=r["type"],
+                    is_clickbait=False,
+                    clickbait_flags=[],
+                    relevance_score=0.92,
+                    url=r["url"],
+                    provenance=prov,
+                ))
 
-            polarity, subj = calculate_polarity(r["headline"])
-            item = OsintNewsItem(
-                headline=r["headline"],
-                publisher=r["source"],
-                timestamp=r.get("ts", now_iso),
-                sentiment_score=polarity,
-                subjectivity=subj,
-                catalyst_type=r["type"],
-                is_clickbait=False,
-                clickbait_flags=[],
-                relevance_score=0.92,
-                url=r["url"],
-                provenance=prov,
-            )
-            verified_catalysts.append(item)
+        _ingest_stream(raw_stream)
+
+        if not demo and not verified_catalysts:
+            fallback_stream: List[Dict[str, str]] = []
+            try:
+                import yfinance as yf
+                from data.providers.institutional_feed import sanitize_news_headline
+                from delta_os.data_router import catalyst_tags
+
+                for entry in (yf.Ticker(sym).news or [])[: max(limit * 2, 10)]:
+                    content = entry.get("content") if isinstance(entry.get("content"), dict) else entry
+                    title = sanitize_news_headline(content.get("title", ""))
+                    if not title:
+                        continue
+                    cats, _ = catalyst_tags(title)
+                    pub = (content.get("provider") or {}).get("displayName") if isinstance(content.get("provider"), dict) else content.get("publisher")
+                    link = (content.get("canonicalUrl") or {}).get("url") if isinstance(content.get("canonicalUrl"), dict) else content.get("link")
+                    fallback_stream.append({
+                        "headline": title,
+                        "source": str(pub or "Yahoo Finance"),
+                        "type": cats[0] if cats else "MACRO",
+                        "url": str(link or ""),
+                        "ts": str(content.get("pubDate") or now_iso),
+                    })
+            except Exception:
+                fallback_stream = []
+            _ingest_stream(fallback_stream)
 
         return verified_catalysts[:limit], clickbait_count
 

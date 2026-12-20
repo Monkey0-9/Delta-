@@ -25,6 +25,7 @@ defusedxml>=0.7.1
 python-dateutil>=2.8.0
 pytz>=2023.3
 typing-extensions>=4.5.0
+psutil>=5.9
 pyyaml>=6.0
 
 # Optional: Install extras via `pip install -e ".[dev,research,ml]"`

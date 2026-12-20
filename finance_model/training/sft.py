@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 
 from datasets import load_dataset
-from peft import LoraConfig
 
 
 def prepare_sft_dataset(dataset):
@@ -13,7 +12,7 @@ def prepare_sft_dataset(dataset):
     closed here instead of mis-training downstream. Returns row count."""
     cols = set(getattr(dataset, "column_names", []) or [])
     if "text" in cols:
-        blanks = sum(1 for row in dataset if not str(row.get("text", "")).strip())
+        blanks = sum(1 for row in dataset if not isinstance(row.get("text"), str) or not row["text"].strip())
         if blanks:
             raise ValueError(
                 f"SFT dataset has {blanks} blank `text` rows — refusing.")
@@ -22,8 +21,8 @@ def prepare_sft_dataset(dataset):
         return len(dataset)
     if "prompt" in cols and "completion" in cols:
         bad = sum(1 for row in dataset
-                  if not (str(row.get("prompt", "")).strip()
-                          and str(row.get("completion", "")).strip()))
+                  if not all(isinstance(row.get(key), str) and row[key].strip()
+                             for key in ("prompt", "completion")))
         if bad:
             raise ValueError(
                 f"SFT dataset has {bad} rows with blank prompt/completion.")
@@ -52,65 +51,16 @@ def train(
         split="train",
     )
     prepare_sft_dataset(dataset)
-    # Heavy training deps import lazily: schema validation above must work
-    # without torch/trl installed.
-    from trl import SFTConfig, SFTTrainer
+    from finance_model.training.qlora import train_sft
 
-    peft_config = LoraConfig(
-        r=16,
-        lora_alpha=32,
-        lora_dropout=0.05,
-        bias="none",
-        task_type="CAUSAL_LM",
-        target_modules=[
-            "q_proj",
-            "k_proj",
-            "v_proj",
-            "o_proj",
-            "gate_proj",
-            "up_proj",
-            "down_proj",
-        ],
-    )
-
-    training_args = SFTConfig(
-        output_dir=output_dir,
-
+    train_sft(
+        model_name, dataset, output_dir,
+        max_seq_length=max_seq_length,
         num_train_epochs=epochs,
-
-        per_device_train_batch_size=1,
-        gradient_accumulation_steps=16,
-
         learning_rate=learning_rate,
-
-        warmup_ratio=0.05,
-
-        logging_steps=10,
-        save_steps=250,
-
-        bf16=True,
-
-        gradient_checkpointing=True,
-
-        max_length=max_seq_length,
-
-        report_to="none",
-
+        gradient_accumulation_steps=16,
         seed=seed,
-
-        remove_unused_columns=False,
     )
-
-    trainer = SFTTrainer(
-        model=model_name,
-        args=training_args,
-        train_dataset=dataset,
-        peft_config=peft_config,
-    )
-
-    trainer.train()
-
-    trainer.save_model(output_dir)
 
 
 def main() -> None:

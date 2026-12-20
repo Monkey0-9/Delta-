@@ -1,16 +1,19 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 import torch
 from datasets import Dataset
-from peft import LoraConfig, get_peft_model
+from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
 from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
+    DataCollatorForSeq2Seq,
+    Trainer,
     TrainingArguments,
+    set_seed,
 )
 
 
@@ -27,6 +30,8 @@ class TrainingConfig:
     allow_remote_code: bool = False  # Stage-2 L5: explicit opt-in, default False
     enable_gradient_checkpointing: bool = True  # Stage-2 L4
     seed: int = 20261007
+    max_steps: int = -1
+    local_files_only: bool = False
 
 
 def cuda_available() -> bool:
@@ -90,10 +95,15 @@ def build_lora_config() -> LoraConfig:
 
 def _example_to_text(example: dict[str, Any]) -> str:
     if "text" in example:
-        return str(example["text"])
+        text = example["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise ValueError("text must be a non-empty string")
+        return text
 
-    prompt = str(example.get("prompt", ""))
-    completion = str(example.get("completion", ""))
+    prompt = example.get("prompt")
+    completion = example.get("completion")
+    if not all(isinstance(value, str) and value.strip() for value in (prompt, completion)):
+        raise ValueError("prompt and completion must be non-empty strings")
 
     return f"{prompt}\n{completion}".strip()
 
@@ -103,35 +113,34 @@ def _tokenize_dataset(
     tokenizer: AutoTokenizer,
     max_seq_length: int,
 ) -> Dataset:
+    if max_seq_length < 2:
+        raise ValueError("max_seq_length must be >= 2")
 
     def tokenize(example: dict[str, Any]) -> dict[str, Any]:
-        prompt = str(example.get("prompt", ""))
-        completion = str(example.get("completion", ""))
         full_text = _example_to_text(example)
-
-        result = tokenizer(
-            full_text,
-            truncation=True,
-            max_length=max_seq_length,
-            padding=False,
-        )
-        # Stage-2 L1 response-only loss: mask prompt tokens to -100.
-        # If no prompt/completion split (raw "text"), fall back to full labels.
-        labels = result["input_ids"].copy()
-        if prompt and completion:
-            prompt_ids = tokenizer(
-                prompt, truncation=True,
-                max_length=max_seq_length, padding=False)["input_ids"]
-            n_mask = min(len(prompt_ids), len(labels))
-            for i in range(n_mask):
-                labels[i] = -100
-        result["labels"] = labels
-        return result
+        if "text" in example:
+            ids = tokenizer(full_text, add_special_tokens=False)["input_ids"]
+            labels = ids.copy()
+        else:
+            # Tokenize the segments separately so boundary merges cannot shift
+            # the response mask. The newline belongs to the prompt.
+            prompt_ids = tokenizer(example["prompt"] + "\n", add_special_tokens=False)["input_ids"]
+            response_ids = tokenizer(example["completion"], add_special_tokens=False)["input_ids"]
+            ids = prompt_ids + response_ids
+            labels = [-100] * len(prompt_ids) + response_ids
+        if tokenizer.eos_token_id is not None and (not ids or ids[-1] != tokenizer.eos_token_id):
+            ids.append(tokenizer.eos_token_id)
+            labels.append(tokenizer.eos_token_id)
+        ids, labels = ids[:max_seq_length], labels[:max_seq_length]
+        # Causal LM shifts labels by one; an unmasked first token is insufficient.
+        if not any(label != -100 for label in labels[1:]):
+            raise ValueError("No supervised response tokens remain; increase max_seq_length")
+        return {"input_ids": ids, "attention_mask": [1] * len(ids), "labels": labels}
 
     return dataset.map(
         tokenize,
         remove_columns=dataset.column_names,
-        desc="Tokenizing DELTA FM smoke dataset",
+        desc="Tokenizing DELTA FM dataset",
     )
 
 
@@ -139,10 +148,11 @@ def _load_model(
     config: TrainingConfig,
 ) -> tuple[Any, bool]:
 
-    quantization_config = build_quantization_config()
+    quantization_config = build_quantization_config() if config.use_qlora else None
 
     kwargs: dict[str, Any] = {
         "trust_remote_code": bool(config.allow_remote_code),
+        "local_files_only": config.local_files_only,
     }
 
     if quantization_config is not None:
@@ -184,6 +194,11 @@ def train_sft(
     max_seq_length: int = 256,
     use_qlora: bool = True,
     eval_dataset: Dataset | None = None,
+    *,
+    test_dataset: Dataset | None = None,
+    seed: int = 20261007,
+    max_steps: int = -1,
+    local_files_only: bool = False,
 ) -> dict[str, Any]:
 
     if len(dataset) == 0:
@@ -201,7 +216,27 @@ def train_sft(
         gradient_accumulation_steps=gradient_accumulation_steps,
         max_seq_length=max_seq_length,
         use_qlora=use_qlora,
+        seed=seed,
+        max_steps=max_steps,
+        local_files_only=local_files_only,
     )
+    import math
+    for name, value, minimum in (("per_device_train_batch_size", per_device_train_batch_size, 1),
+                                  ("gradient_accumulation_steps", gradient_accumulation_steps, 1),
+                                  ("max_seq_length", max_seq_length, 2), ("seed", seed, 0)):
+        if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+            raise ValueError(f"{name} must be an integer >= {minimum}")
+    if isinstance(max_steps, bool) or not isinstance(max_steps, int):
+        raise ValueError("max_steps must be an integer")
+    if (not math.isfinite(learning_rate) or learning_rate <= 0
+            or not math.isfinite(num_train_epochs) or num_train_epochs <= 0
+            or per_device_train_batch_size < 1 or gradient_accumulation_steps < 1
+            or max_seq_length < 2 or (max_steps != -1 and max_steps < 1)):
+        raise ValueError("Invalid training configuration")
+    # Set the seed before initializing adapters, not just inside Trainer.
+    set_seed(config.seed)
+    if any(Path(output_dir).glob("adapter_*")):
+        raise ValueError("Output already contains an adapter; use a fresh output directory")
 
     Path(output_dir).mkdir(
         parents=True,
@@ -211,10 +246,12 @@ def train_sft(
     tokenizer = AutoTokenizer.from_pretrained(
         config.model_name,
         trust_remote_code=bool(config.allow_remote_code),
+        local_files_only=config.local_files_only,
     )
 
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
+    tokenizer.padding_side = "right"
 
     tokenized_dataset = _tokenize_dataset(
         dataset,
@@ -226,8 +263,18 @@ def train_sft(
         if eval_dataset is not None and len(eval_dataset) > 0
         else None
     )
+    tokenized_test = (
+        _tokenize_dataset(test_dataset, tokenizer, config.max_seq_length)
+        if test_dataset is not None and len(test_dataset) > 0 else None
+    )
 
     model, actual_qlora = _load_model(config)
+    if actual_qlora:
+        model = prepare_model_for_kbit_training(
+            model, use_gradient_checkpointing=config.enable_gradient_checkpointing,
+            gradient_checkpointing_kwargs={"use_reentrant": False},
+        )
+    model.config.use_cache = False
 
     lora_config = build_lora_config()
 
@@ -237,10 +284,7 @@ def train_sft(
     )
 
     if config.enable_gradient_checkpointing:
-        try:
-            model.gradient_checkpointing_enable()
-        except Exception:
-            pass
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     model.print_trainable_parameters()
 
@@ -252,6 +296,7 @@ def train_sft(
         num_train_epochs=config.num_train_epochs,
         learning_rate=config.learning_rate,
         per_device_train_batch_size=config.per_device_train_batch_size,
+        per_device_eval_batch_size=1,
         gradient_accumulation_steps=config.gradient_accumulation_steps,
         logging_steps=1,
         save_strategy="no",
@@ -261,34 +306,57 @@ def train_sft(
         bf16=_use_bf16,
         dataloader_pin_memory=False,
         seed=config.seed,
+        data_seed=config.seed,
+        max_steps=config.max_steps,
+        max_grad_norm=1.0,
     )
-
-    from trl import SFTTrainer
-
-    trainer = SFTTrainer(
+    # Plain Trainer preserves our pretokenized response masks. A language-model
+    # collator may rebuild labels and silently train on prompts or padding.
+    trainer = Trainer(
         model=model,
         args=training_args,
         train_dataset=tokenized_dataset,
         eval_dataset=tokenized_eval,
         processing_class=tokenizer,
+        data_collator=DataCollatorForSeq2Seq(tokenizer, label_pad_token_id=-100),
     )
-
+    baseline_metrics = trainer.evaluate() if tokenized_eval is not None else {}
+    if "eval_loss" in baseline_metrics and not math.isfinite(baseline_metrics["eval_loss"]):
+        raise ValueError("Non-finite baseline loss; refusing training")
     result = trainer.train()
     eval_metrics = trainer.evaluate() if tokenized_eval is not None else {}
+    test_metrics = (trainer.evaluate(tokenized_test, metric_key_prefix="test")
+                    if tokenized_test is not None else {})
+    measured_losses = [result.training_loss, baseline_metrics.get("eval_loss"),
+                       eval_metrics.get("eval_loss"), test_metrics.get("test_loss")]
+    if any(value is not None and not math.isfinite(value) for value in measured_losses):
+        raise ValueError("Non-finite loss; refusing to save training artifact")
 
     trainer.save_model(config.output_dir)
     tokenizer.save_pretrained(config.output_dir)
 
     # Stage-2 L6 per-run manifest: dataset/model/tokenizer/config/seed/hw/precision.
-    write_run_manifest(config, dataset, actual_qlora, _use_fp16, _use_bf16)
-    return _train_return_payload(config, dataset, result, actual_qlora, eval_metrics)
+    write_run_manifest(config, dataset, actual_qlora, _use_fp16, _use_bf16,
+                       model_revision=getattr(model.config, "_commit_hash", None),
+                       tokenizer_revision=tokenizer.init_kwargs.get("_commit_hash"),
+                       eval_dataset=eval_dataset, test_dataset=test_dataset)
+    payload = _train_return_payload(config, dataset, result, actual_qlora, eval_metrics)
+    payload.update({"baseline_eval_loss": baseline_metrics.get("eval_loss"),
+                    "test_loss": test_metrics.get("test_loss"),
+                    "optimizer_steps": int(trainer.state.global_step),
+                    "epochs_completed": float(trainer.state.epoch or 0),
+                    "execution_eligible": False})
+    return payload
 
 def write_run_manifest(config: TrainingConfig, dataset: Dataset,
-                       actual_qlora: bool, use_fp16: bool, use_bf16: bool) -> Path:
+                       actual_qlora: bool, use_fp16: bool, use_bf16: bool, *,
+                       model_revision: str | None = None, tokenizer_revision: str | None = None,
+                       eval_dataset: Dataset | None = None, test_dataset: Dataset | None = None) -> Path:
     """Stage-2 L6: per-run dataset_hash/model_rev/tokenizer_rev/git/sha manifest."""
     import hashlib
     import json
     import subprocess
+    from importlib.metadata import version, PackageNotFoundError
     try:
         git_commit = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -296,13 +364,34 @@ def write_run_manifest(config: TrainingConfig, dataset: Dataset,
             stderr=subprocess.DEVNULL).decode().strip()
     except Exception:
         git_commit = "unknown"
-    probe = "".join(str(r)[:200] for r in dataset[: min(5, len(dataset))])
-    dataset_hash = hashlib.sha256(probe.encode()).hexdigest()[:16]
+    def fingerprint(rows):
+        if rows is None:
+            return None
+        digest = hashlib.sha256()
+        for row in rows:
+            digest.update(json.dumps(row, sort_keys=True, ensure_ascii=False,
+                                     separators=(",", ":")).encode("utf-8"))
+            digest.update(b"\n")
+        return digest.hexdigest()
+    dataset_hash = fingerprint(dataset)
+    packages = {}
+    for package in ("torch", "transformers", "peft", "datasets", "accelerate", "bitsandbytes"):
+        try:
+            packages[package] = version(package)
+        except PackageNotFoundError:
+            packages[package] = "UNAVAILABLE"
     cfg_hash = hashlib.sha256(repr(config).encode()).hexdigest()[:16]
     manifest = {
         "model_name": config.model_name,
         "dataset_hash": dataset_hash,
-        "tokenizer_rev": config.model_name,
+        "dataset_rows": len(dataset),
+        "model_revision": model_revision or "UNAVAILABLE",
+        "tokenizer_rev": tokenizer_revision or "UNAVAILABLE",
+        "configuration": asdict(config),
+        "package_versions": packages,
+        "training_source_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "validation_dataset_hash": fingerprint(eval_dataset),
+        "test_dataset_hash": fingerprint(test_dataset),
         "config_hash": cfg_hash,
         "seed": config.seed,
         "git_commit": git_commit,
@@ -311,7 +400,9 @@ def write_run_manifest(config: TrainingConfig, dataset: Dataset,
         "qlora": actual_qlora,
         "gradient_checkpointing": config.enable_gradient_checkpointing,
         "allow_remote_code": config.allow_remote_code,
-        "response_only_loss": True,
+        "response_only_loss": "text" not in dataset.column_names,
+        "max_steps": config.max_steps,
+        "execution_eligible": False,
     }
     out = Path(config.output_dir) / "run_manifest.json"
     out.write_text(json.dumps(manifest, indent=2))

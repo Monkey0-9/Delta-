@@ -243,6 +243,21 @@ class RiskFirewall:
         # ---------------------------------------------------------------
         errors = validate_intent(intent)
         reasons.extend(errors)
+        for field, value in (
+            ("ref_price", ref_price), ("current_position", current_position),
+            ("current_position_notional", current_position_notional),
+            ("portfolio_gross", portfolio_gross), ("portfolio_equity", portfolio_equity),
+            ("portfolio_var", portfolio_var),
+        ):
+            if value is not None and (not isinstance(value, Decimal) or not value.is_finite()):
+                reasons.append(f"invalid_{field}")
+        # Reject malformed values before any arithmetic or idempotency mutation.
+        if reasons:
+            return self._decide(intent, RiskVerdict.BLOCK, tuple(reasons))
+        if ref_price is not None and ref_price <= 0:
+            return self._decide(intent, RiskVerdict.BLOCK, ("missing_or_invalid_ref_price",))
+        if any(value is not None and value < 0 for value in (portfolio_gross, portfolio_var)):
+            return self._decide(intent, RiskVerdict.BLOCK, ("negative_portfolio_risk_input",))
 
         # ---------------------------------------------------------------
         # 3. Idempotency

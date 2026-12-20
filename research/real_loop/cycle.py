@@ -212,7 +212,7 @@ def run_full_cycle(question: str, symbols: list[str], horizon: str = "week",
                          for s, b in bars.items()}).dropna()
     cov = rets.tail(120).cov() * 5 if len(rets) >= 30 else pd.DataFrame(
         0.0004, index=list(bars), columns=list(bars))
-    tgt = PR.optimize(er_hint, cov, max_weight=0.25)
+    tgt = PR.optimize(er_hint, cov, max_weight=0.25, allow_cash_residual=True)
     risk = PR.evaluate_risk(tgt.weights, rets.tail(252) if len(rets) else rets)
     obs.event("portfolio", tgt.method, weights=tgt.weights)
     obs.event("risk", f"kill={risk.kill_switch}", var95=risk.var95)

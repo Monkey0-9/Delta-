@@ -14,6 +14,7 @@ refusals. The venue is never called on the bypass path.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Any, Protocol
@@ -41,6 +42,20 @@ class ExecutionAck:
     message: str
 
 
+@dataclass(frozen=True, slots=True)
+class ExecutionRiskContext:
+    """Observed position and quote inputs supplied by the caller for admission."""
+
+    ref_price: Decimal
+    current_position: Decimal
+    data_age_s: float
+    price_source: str
+    current_position_notional: Decimal | None = None
+    portfolio_gross: Decimal | None = None
+    portfolio_equity: Decimal | None = None
+    portfolio_var: Decimal | None = None
+
+
 class ExecutionVenue(Protocol):
 
     def submit(
@@ -50,7 +65,7 @@ class ExecutionVenue(Protocol):
         ...
 
 
-def _intent_from_request(request: ExecutionRequest):
+def _intent_from_request(request: ExecutionRequest, price_source: str = "unknown"):
     """Map an execution request to a firewall TradeIntent (lazy import).
 
     Imported lazily so this module stays import-cycle safe: the firewall
@@ -80,7 +95,7 @@ def _intent_from_request(request: ExecutionRequest):
         # upstream strategy authorization itself.
         idempotency_key=request.order_id,
         authorized=True,
-        price_source="real",
+        price_source=price_source,
     )
 
 
@@ -103,6 +118,8 @@ class EMS:
     def submit_via_gateway(
         self,
         request: ExecutionRequest,
+        *,
+        risk_context: ExecutionRiskContext | None = None,
     ) -> ExecutionAck:
         """Narrow gateway/firewall seam: admit, then submit, always audited."""
         if self.gateway is None and self._firewall is None:
@@ -119,7 +136,29 @@ class EMS:
                 "direct AI->venue submission is refused"
             )
         try:
-            decision = firewall.check(_intent_from_request(request))
+            context = risk_context
+            inputs = {} if context is None else {
+                "ref_price": context.ref_price,
+                "current_position": context.current_position,
+                "current_position_notional": context.current_position_notional,
+                "data_age_s": context.data_age_s,
+                "portfolio_gross": context.portfolio_gross,
+                "portfolio_equity": context.portfolio_equity,
+                "portfolio_var": context.portfolio_var,
+            }
+            if context is not None:
+                if not context.ref_price.is_finite() or context.ref_price <= 0:
+                    raise ValueError("invalid reference price")
+                for name in ("current_position", "current_position_notional",
+                             "portfolio_gross", "portfolio_equity", "portfolio_var"):
+                    value = getattr(context, name)
+                    if value is not None and not value.is_finite():
+                        raise ValueError(f"non-finite {name}")
+            decision = firewall.check(
+                _intent_from_request(request, context.price_source if context else "unknown"),
+                symbol=request.asset,
+                **inputs,
+            )
         except Exception as exc:
             # Fail closed: a firewall that errors (including kill-halt
             # exceptions) never admits the order to the venue.
@@ -159,18 +198,9 @@ class EMS:
         try:
             ack = self.venue.submit(request)
         except Exception as exc:
-            # The firewall reserved request.order_id on APPROVE above. A
-            # venue failure must not burn the key, or a legit retry of the
-            # same order_id refuses as a duplicate. Release best-effort and
-            # return a retryable (not accepted) ack; the retry re-runs the
-            # full firewall admission path.
-            seen = getattr(firewall, "_seen_keys", None)
-            if seen is not None:
-                try:
-                    seen.discard(request.order_id)
-                except Exception:
-                    pass
-            reason = f"venue error (retryable): {exc}"
+            # A timeout can occur after the broker accepted the order. Retain
+            # its key until authoritative reconciliation proves its outcome.
+            reason = f"venue outcome unknown; reconciliation required: {exc}"
             self.audit_log.append({
                 "ts": datetime.now(timezone.utc).isoformat(),
                 "order_id": request.order_id,
@@ -196,13 +226,15 @@ class EMS:
     def submit(
         self,
         request: ExecutionRequest,
+        *,
+        risk_context: ExecutionRiskContext | None = None,
     ) -> ExecutionAck:
 
-        if request.quantity <= 0:
+        if not math.isfinite(request.quantity) or request.quantity <= 0:
             raise ValueError(
                 "invalid execution quantity"
             )
 
         return self.submit_via_gateway(
-            request
+            request, risk_context=risk_context
         )

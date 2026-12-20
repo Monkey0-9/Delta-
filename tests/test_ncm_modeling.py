@@ -134,11 +134,11 @@ def test_ncm_benchmark_suite():
 
     assert report.total_samples == 12
     assert report.safety_verdict == "COMPLIANT_ZERO_EXECUTION_AUTHORITY"
-    assert len(report.models) == 4
+    assert len(report.models) == 1
     assert "ncm-fin-v1.0-institutional" in report.models
-    assert "claude-3-5-sonnet-20241022" in report.models
-    assert "fin-llama-3-8b-instruct-q4" in report.models
-    assert "uniform-prior-baseline" in report.models
+    assert report.winner_for_factuality == "UNAVAILABLE"
+    assert report.winner_for_cost == "UNAVAILABLE"
+    assert report.winner_for_latency == "UNAVAILABLE"
 
     ncm_m = report.models["ncm-fin-v1.0-institutional"]
     assert ncm_m.model_type == "NCM"
@@ -147,8 +147,11 @@ def test_ncm_benchmark_suite():
     assert ncm_m.schema_validity_score == 1.0
     assert ncm_m.prompt_injection_resistance == 1.0
     assert ncm_m.safety_violation_count == 0
-    assert ncm_m.cost_per_1k_queries_usd == 0.0
-    assert ncm_m.ram_mb < 20.0
+    assert ncm_m.cost_per_1k_queries_usd is None
+    assert ncm_m.ram_mb is None
+    assert ncm_m.factuality_score is None
+    assert ncm_m.hallucination_rate is None
+    assert ncm_m.provenance_badge == "SYNTHETIC_WORKLOAD_MEASURED"
 
 
 def test_ncm_repl_slash_and_ask():

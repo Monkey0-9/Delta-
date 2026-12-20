@@ -44,7 +44,11 @@ def test_service_config_set_and_get(tmp_path, monkeypatch):
     cfg_file = tmp_path / "service_config.json"
     assert cfg_file.exists()
     st = os.stat(cfg_file)
-    assert (st.st_mode & 0o777) == 0o600
+    # Windows stat reports DOS read/write attributes, not POSIX owner bits.
+    if os.name == "posix":
+        assert (st.st_mode & 0o777) == 0o600
+    else:
+        assert st.st_mode & 0o600 == 0o600
 
     # Reload fresh from disk
     fresh_cfg = sc.load_config()

@@ -802,6 +802,22 @@ impl App {
             // Table selection navigation
             Action::TableNext => {
                 match self.state.nav.current_view {
+                    ViewId::Markets => {
+                        let len = self.state.market.watchlist.len();
+                        if len > 0 {
+                            self.state.market.selected_idx =
+                                (self.state.market.selected_idx + 1) % len;
+                            let sym = self.state.market.watchlist[self.state.market.selected_idx].clone();
+                            self.state.market.active_symbol = sym.clone();
+                            self.state.market.quote = self.state.market.quotes_cache.get(&sym).cloned();
+                            if let Some(bridge) = &self.bridge {
+                                let b = bridge.clone();
+                                tokio::spawn(async move {
+                                    b.request_quote(&sym).await;
+                                });
+                            }
+                        }
+                    }
                     ViewId::Portfolio => {
                         let len = self.state.portfolio.positions.len();
                         if len > 0 {
@@ -838,6 +854,22 @@ impl App {
             }
             Action::TablePrev => {
                 match self.state.nav.current_view {
+                    ViewId::Markets => {
+                        let len = self.state.market.watchlist.len();
+                        if len > 0 {
+                            self.state.market.selected_idx =
+                                (self.state.market.selected_idx + len - 1) % len;
+                            let sym = self.state.market.watchlist[self.state.market.selected_idx].clone();
+                            self.state.market.active_symbol = sym.clone();
+                            self.state.market.quote = self.state.market.quotes_cache.get(&sym).cloned();
+                            if let Some(bridge) = &self.bridge {
+                                let b = bridge.clone();
+                                tokio::spawn(async move {
+                                    b.request_quote(&sym).await;
+                                });
+                            }
+                        }
+                    }
                     ViewId::Portfolio => {
                         let len = self.state.portfolio.positions.len();
                         if len > 0 {
@@ -925,7 +957,9 @@ impl App {
                 );
             }
             Action::QuoteReceived(quote) => {
-                self.state.market.active_symbol = quote.symbol.clone();
+                let sym = quote.symbol.clone();
+                self.state.market.quotes_cache.insert(sym.clone(), (*quote).clone());
+                self.state.market.active_symbol = sym;
                 self.state.market.quote = Some(*quote);
             }
             Action::KillSwitchCompleted { status, message } => {
@@ -1114,5 +1148,36 @@ mod tests {
         app.update(Action::Tick);
         app.update(Action::Tick);
         assert_eq!(app.state.ui.tick_count, 3);
+    }
+
+    #[test]
+    fn test_markets_watchlist_navigation_and_quote_cache() {
+        let mut app = App::new(None);
+        app.update(Action::Navigate(ViewId::Markets));
+        assert_eq!(app.state.nav.current_view, ViewId::Markets);
+        assert_eq!(app.state.market.selected_idx, 0);
+        let first_sym = app.state.market.watchlist[0].clone();
+        let second_sym = app.state.market.watchlist[1].clone();
+        assert_eq!(app.state.market.active_symbol, first_sym);
+
+        app.update(Action::TableNext);
+        assert_eq!(app.state.market.selected_idx, 1);
+        assert_eq!(app.state.market.active_symbol, second_sym);
+
+        let q = crate::bridge::protocol::QuoteResponse {
+            symbol: second_sym.clone(),
+            price: 512.34,
+            change: 4.5,
+            change_pct: 0.89,
+            status: "AVAILABLE".into(),
+            ..Default::default()
+        };
+        app.update(Action::QuoteReceived(Box::new(q)));
+        assert!(app.state.market.quotes_cache.contains_key(&second_sym));
+        assert_eq!(app.state.market.quotes_cache[&second_sym].price, 512.34);
+
+        app.update(Action::TablePrev);
+        assert_eq!(app.state.market.selected_idx, 0);
+        assert_eq!(app.state.market.active_symbol, first_sym);
     }
 }

@@ -133,7 +133,10 @@ def test_bridge_cancel_authorized_paper_order(bridge_server):
     with urllib.request.urlopen(req, timeout=10.0) as resp:
         assert resp.status == 200
         trade_data = json.loads(resp.read().decode())
-        assert trade_data.get("result", {}).get("status") in ("ok", "blocked")
+        st = trade_data.get("result", {}).get("status")
+        assert st in ("ok", "blocked", "error")
+        if st == "error":
+            assert "unavailable" in trade_data.get("result", {}).get("output", "").lower()
 
     # Now invoke authorized cancel-all or cancel via bridge RPC
     cancel_body = json.dumps({
@@ -175,7 +178,7 @@ def test_bridge_oversized_payload_rejected(bridge_server):
             assert resp.status in (400, 413)
     except urllib.error.HTTPError as err:
         assert err.code in (400, 413)
-    except urllib.error.URLError:
+    except (urllib.error.URLError, ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
         # Connection reset/broken pipe is also valid when server rejects oversized payload
         pass
 

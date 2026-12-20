@@ -1,10 +1,14 @@
 """Global Exchange Calendars & Multi-Venue Temporal Sessions.
 
 Provides DST-safe, holiday-aware exchange calendars for major international venues:
+- NYSE / NASDAQ (New York, US): 09:30 - 16:00 ET
+- CME (Chicago Mercantile Exchange, US): Globex Sun 17:00 - Fri 16:00 CT (daily 16:00 - 17:00 CT break)
 - LSE (London Stock Exchange, UK): 08:00 - 16:30 GMT/BST
 - EURONEXT (Paris, Amsterdam, Brussels): 09:00 - 17:30 CET/CEST
 - TSE (Tokyo Stock Exchange, Japan): 09:00 - 11:30 (Morning), 12:30 - 15:30 (Afternoon) JST
 - HKEX (Hong Kong Stock Exchange): 09:30 - 12:00, 13:00 - 16:00 HKT
+- SSE (Shanghai Stock Exchange, China): 09:30 - 11:30, 13:00 - 15:00 CST
+- SZSE (Shenzhen Stock Exchange, China): 09:30 - 11:30, 13:00 - 15:00 CST
 - NSE (National Stock Exchange, India): 09:15 - 15:30 IST
 - CRYPTO_247 (Binance, Coinbase, Bybit): Continuous 24/7/365
 """
@@ -12,7 +16,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
-from typing import Dict, Literal, Optional, Set
+from typing import Dict, Literal, Set
 from zoneinfo import ZoneInfo
 
 SessionKind = Literal["pre", "regular", "lunch_break", "post", "closed"]
@@ -21,16 +25,82 @@ SessionKind = Literal["pre", "regular", "lunch_break", "post", "closed"]
 _VENUE_TZ: Dict[str, str] = {
     "NYSE": "America/New_York",
     "NASDAQ": "America/New_York",
+    "CME": "America/Chicago",
     "LSE": "Europe/London",
+    "XETRA": "Europe/Berlin",
+    "FWB": "Europe/Berlin",
     "EURONEXT": "Europe/Paris",
+    "SIX": "Europe/Zurich",
     "TSE": "Asia/Tokyo",
     "HKEX": "Asia/Hong_Kong",
+    "SSE": "Asia/Shanghai",
+    "SZSE": "Asia/Shanghai",
+    "SGX": "Asia/Singapore",
     "NSE": "Asia/Kolkata",
+    "TSX": "America/Toronto",
+    "ASX": "Australia/Sydney",
+    "KRX": "Asia/Seoul",
+    "DFM": "Asia/Dubai",
+    "B3": "America/Sao_Paulo",
     "CRYPTO_247": "UTC",
+}
+
+_CHINA_HOLIDAYS: Dict[int, Set[date]] = {
+    2024: {
+        date(2024, 1, 1),
+        date(2024, 2, 9), date(2024, 2, 12), date(2024, 2, 13), date(2024, 2, 14),
+        date(2024, 2, 15), date(2024, 2, 16),
+        date(2024, 4, 4), date(2024, 4, 5),
+        date(2024, 5, 1), date(2024, 5, 2), date(2024, 5, 3),
+        date(2024, 6, 10),
+        date(2024, 9, 16), date(2024, 9, 17),
+        date(2024, 10, 1), date(2024, 10, 2), date(2024, 10, 3), date(2024, 10, 4), date(2024, 10, 7),
+    },
+    2025: {
+        date(2025, 1, 1),
+        date(2025, 1, 28), date(2025, 1, 29), date(2025, 1, 30), date(2025, 1, 31),
+        date(2025, 2, 3), date(2025, 2, 4),
+        date(2025, 4, 4),
+        date(2025, 5, 1), date(2025, 5, 2), date(2025, 5, 5),
+        date(2025, 6, 2),
+        date(2025, 10, 1), date(2025, 10, 2), date(2025, 10, 3), date(2025, 10, 6),
+        date(2025, 10, 7), date(2025, 10, 8),
+    },
+    2026: {
+        date(2026, 1, 1), date(2026, 1, 2),
+        date(2026, 2, 16), date(2026, 2, 17), date(2026, 2, 18), date(2026, 2, 19),
+        date(2026, 2, 20), date(2026, 2, 23),
+        date(2026, 4, 6),
+        date(2026, 5, 1), date(2026, 5, 4), date(2026, 5, 5),
+        date(2026, 6, 19),
+        date(2026, 9, 25),
+        date(2026, 10, 1), date(2026, 10, 2), date(2026, 10, 5), date(2026, 10, 6), date(2026, 10, 7),
+    },
+    2027: {
+        date(2027, 1, 1),
+        date(2027, 2, 5), date(2027, 2, 8), date(2027, 2, 9), date(2027, 2, 10), date(2027, 2, 11),
+        date(2027, 4, 5),
+        date(2027, 5, 3), date(2027, 5, 4), date(2027, 5, 5),
+        date(2027, 6, 9),
+        date(2027, 9, 15),
+        date(2027, 10, 1), date(2027, 10, 4), date(2027, 10, 5), date(2027, 10, 6), date(2027, 10, 7),
+    },
+}
+
+_US_HOLIDAYS: Dict[int, Set[date]] = {
+    2024: {date(2024, 1, 1), date(2024, 1, 15), date(2024, 2, 19), date(2024, 3, 29), date(2024, 5, 27), date(2024, 6, 19), date(2024, 7, 4), date(2024, 9, 2), date(2024, 11, 28), date(2024, 12, 25)},
+    2025: {date(2025, 1, 1), date(2025, 1, 20), date(2025, 2, 17), date(2025, 4, 18), date(2025, 5, 26), date(2025, 6, 19), date(2025, 7, 4), date(2025, 9, 1), date(2025, 11, 27), date(2025, 12, 25)},
+    2026: {date(2026, 1, 1), date(2026, 1, 19), date(2026, 2, 16), date(2026, 4, 3), date(2026, 5, 25), date(2026, 6, 19), date(2026, 7, 3), date(2026, 9, 7), date(2026, 11, 26), date(2026, 12, 25)},
+    2027: {date(2027, 1, 1), date(2027, 1, 18), date(2027, 2, 15), date(2027, 3, 26), date(2027, 5, 31), date(2027, 6, 18), date(2027, 7, 5), date(2027, 9, 6), date(2027, 11, 25), date(2027, 12, 24)},
 }
 
 # Major international holidays 2024-2027 (sample key dates)
 _GLOBAL_HOLIDAYS: Dict[str, Dict[int, Set[date]]] = {
+    "NYSE": _US_HOLIDAYS,
+    "NASDAQ": _US_HOLIDAYS,
+    "CME": _US_HOLIDAYS,
+    "SSE": _CHINA_HOLIDAYS,
+    "SZSE": _CHINA_HOLIDAYS,
     "LSE": {
         2024: {date(2024, 1, 1), date(2024, 3, 29), date(2024, 4, 1), date(2024, 5, 6), date(2024, 5, 27), date(2024, 8, 26), date(2024, 12, 25), date(2024, 12, 26)},
         2025: {date(2025, 1, 1), date(2025, 4, 18), date(2025, 4, 21), date(2025, 5, 5), date(2025, 5, 26), date(2025, 8, 25), date(2025, 12, 25), date(2025, 12, 26)},
@@ -68,8 +138,17 @@ _HOURS: Dict[str, tuple[time, time]] = {
     "NYSE": (time(9, 30), time(16, 0)),
     "NASDAQ": (time(9, 30), time(16, 0)),
     "LSE": (time(8, 0), time(16, 30)),
+    "XETRA": (time(9, 0), time(17, 30)),
+    "FWB": (time(9, 0), time(17, 30)),
     "EURONEXT": (time(9, 0), time(17, 30)),
+    "SIX": (time(9, 0), time(17, 30)),
+    "SGX": (time(9, 0), time(17, 0)),
     "NSE": (time(9, 15), time(15, 30)),
+    "TSX": (time(9, 30), time(16, 0)),
+    "ASX": (time(10, 0), time(16, 0)),
+    "KRX": (time(9, 0), time(15, 30)),
+    "DFM": (time(10, 0), time(14, 45)),
+    "B3": (time(10, 0), time(17, 0)),
 }
 
 
@@ -96,6 +175,11 @@ class GlobalExchangeCalendar:
         v = self.venue.upper()
         if v == "CRYPTO_247":
             return True
+        if v == "CME":
+            # CME Globex opens Sunday 17:00 CT; only Saturday is fully closed.
+            if d.weekday() == 5:
+                return False
+            return not self.is_holiday(d)
         if d.weekday() >= 5:  # Saturday or Sunday
             return False
         return not self.is_holiday(d)
@@ -115,7 +199,18 @@ class GlobalExchangeCalendar:
 
         t = loc.time()
 
-        # Handle split Asian sessions (TSE, HKEX)
+        # CME Globex: Sun 17:00 - Fri 16:00 CT with daily 16:00 - 17:00 CT break
+        if v == "CME":
+            wd = loc.weekday()  # Mon=0 .. Sun=6
+            if wd == 6:  # Sunday
+                return "regular" if t >= time(17, 0) else "closed"
+            if wd == 4 and t >= time(16, 0):  # Friday after close
+                return "closed"
+            if time(16, 0) <= t < time(17, 0):
+                return "lunch_break"
+            return "regular"
+
+        # Handle split Asian sessions (TSE, HKEX, SSE, SZSE)
         if v == "TSE":
             morning_open, morning_close = time(9, 0), time(11, 30)
             afternoon_open, afternoon_close = time(12, 30), time(15, 30)
@@ -138,12 +233,38 @@ class GlobalExchangeCalendar:
                 return "pre"
             return "post"
 
+        if v in ("SSE", "SZSE"):
+            morning_open, morning_close = time(9, 30), time(11, 30)
+            afternoon_open, afternoon_close = time(13, 0), time(15, 0)
+            if morning_open <= t < morning_close or afternoon_open <= t < afternoon_close:
+                return "regular"
+            if morning_close <= t < afternoon_open:
+                return "lunch_break"
+            if t < morning_open:
+                return "pre"
+            return "post"
+
         open_time, close_time = _HOURS.get(v, (time(9, 0), time(17, 0)))
         if open_time <= t < close_time:
             return "regular"
         if t < open_time:
             return "pre"
         return "post"
+
+    def close_time_local(self) -> time:
+        """Canonical daily close time in the venue's local timezone."""
+        v = self.venue.upper()
+        if v == "TSE":
+            return time(15, 30)
+        if v == "HKEX":
+            return time(16, 0)
+        if v in ("SSE", "SZSE"):
+            return time(15, 0)
+        if v == "CME":
+            return time(16, 0)
+        if v == "CRYPTO_247":
+            return time(23, 59, 59)
+        return _HOURS.get(v, (time(9, 0), time(17, 0)))[1]
 
     def is_open(self, ts: datetime) -> bool:
         return self.session(ts) == "regular"

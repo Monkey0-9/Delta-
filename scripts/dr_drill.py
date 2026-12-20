@@ -47,6 +47,7 @@ def run(workdir: Path, n_orders: int = 25) -> dict:
     from core.oms.journal import OmsJournal
     from execution.ems.adapter import ExecutionRequest
     from execution.paper.broker import PaperBroker
+    from risk.kill_switch.kill_switch import KillSwitchBoard
 
     t_start = time.perf_counter()
     workdir = Path(workdir)
@@ -62,7 +63,8 @@ def run(workdir: Path, n_orders: int = 25) -> dict:
 
     # Phase 1 — seed a live book through the real journal + real paper broker.
     journal = OmsJournal(jpath)
-    paper = PaperBroker({"SPY": 100.0})
+    board = KillSwitchBoard()
+    paper = PaperBroker({"SPY": 100.0}, kill_board=board)
     broker_acked: list[str] = []
     for i in range(n_orders):
         oid = f"DR-{i:03d}"
@@ -93,7 +95,7 @@ def run(workdir: Path, n_orders: int = 25) -> dict:
     replayed = journal2.snapshot()
     replay_match = replayed == truth
     lines_after = sum(1 for _ in jpath.read_text(encoding="utf-8").splitlines() if _.strip())
-    paper2 = PaperBroker({"SPY": 100.0})
+    paper2 = PaperBroker({"SPY": 100.0}, kill_board=board)
     caught_filled, caught_cancelled = 0, 0
     for oid, state in replayed.items():
         if state in TERMINAL:

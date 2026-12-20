@@ -25,6 +25,10 @@ class ExecutionReconciler:
         already_filled: Decimal,
         fill: Fill,
     ) -> None:
+        if (not isinstance(expected_quantity, Decimal) or not expected_quantity.is_finite()
+                or expected_quantity <= 0 or not isinstance(already_filled, Decimal)
+                or not already_filled.is_finite() or already_filled < 0):
+            raise ReconciliationError("Expected and already-filled quantities must be valid finite Decimals.")
         if fill.order_id != order_id:
             raise ReconciliationError(
                 "Fill belongs to a different order."

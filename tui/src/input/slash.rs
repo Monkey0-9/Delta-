@@ -63,6 +63,13 @@ impl SlashCompleter {
             ("/trade", "Submit institutional limit/stop/twap order"),
             ("/halt", "Emergency Kill Switch: immediately halt all trading"),
             ("/unlock", "Authenticated resume from halted state"),
+            ("/ncm", "Next-Concept Modeling (NCM) discrete regime forecast"),
+            ("/osint", "Institutional OSINT, SEC EDGAR filings & macro dossier"),
+            ("/watchlist", "Global multi-exchange watchlist (NY, HK, Chicago, London, Tokyo, China)"),
+            ("/finmodel", "Financial reasoning & mathematical verification gate"),
+            ("/doctor", "Operational readiness & institutional system audit"),
+            ("/reconcile", "Three-way OMS vs broker vs ledger reconciliation"),
+            ("/audit", "Tamper-evident SHA-256 compliance audit ledger"),
             ("/clear", "Clear conversation history and reset display"),
             ("/quit", "Exit DELTA OS terminal"),
         ];

@@ -40,17 +40,17 @@ from native.accel import backend, fast_ncm_entropy, fast_ncm_similarity
 
 # Canonical keywords mapping directly to concept activations across 42 regimes
 _KEYWORD_CONCEPT_MAP: List[Tuple[re.Pattern, str, float]] = [
-    # Macro
+    # Macro (Global: US/Fed, Europe/ECB/BOE, Japan/BOJ, China/PBOC, HKEX)
     (re.compile(r"\b(inflation|cpi|ppi|pce|price surge|rising prices)\b", re.I), "MACRO_INFLATION_SURGE", 0.9),
-    (re.compile(r"\b(rate hike|hike rates|hawkish|tightening|fed hikes)\b", re.I), "MACRO_RATE_HIKE_CYCLE", 0.95),
-    (re.compile(r"\b(rate cut|dovish|easing|fed cuts|rate relief)\b", re.I), "MACRO_RATE_CUT_EXPECTED", 0.95),
-    (re.compile(r"\b(recession|contraction|slowdown|gdp decline|pmi drop)\b", re.I), "MACRO_RECESSIONARY_DRAG", 0.9),
-    (re.compile(r"\b(liquidity expansion|qe|quantitative easing|balance sheet)\b", re.I), "MACRO_LIQUIDITY_EXPANSION", 0.85),
+    (re.compile(r"\b(rate hike|hike rates|hawkish|tightening|fed hikes|boj hike|ecb hike|boe hike)\b", re.I), "MACRO_RATE_HIKE_CYCLE", 0.95),
+    (re.compile(r"\b(rate cut|dovish|easing|fed cuts|rate relief|pboc cut|rrr cut|lpr cut)\b", re.I), "MACRO_RATE_CUT_EXPECTED", 0.95),
+    (re.compile(r"\b(recession|contraction|slowdown|gdp decline|pmi drop|deflation)\b", re.I), "MACRO_RECESSIONARY_DRAG", 0.9),
+    (re.compile(r"\b(liquidity expansion|qe|quantitative easing|balance sheet|china stimulus|fiscal stimulus|southbound inflow)\b", re.I), "MACRO_LIQUIDITY_EXPANSION", 0.85),
     (re.compile(r"\b(inverted|inversion|yield curve 10y-2y|curve invert)\b", re.I), "MACRO_YIELD_CURVE_INVERSION", 0.95),
-    (re.compile(r"\b(quantitative tightening|qt|balance sheet runoff|draining reserves)\b", re.I), "MACRO_QUANTITATIVE_TIGHTENING", 0.9),
-    (re.compile(r"\b(curve steepening|steepener|term premium expansion|long yields rising)\b", re.I), "MACRO_YIELD_CURVE_STEEPENING", 0.85),
-    (re.compile(r"\b(sovereign spread|widening spread|peripheral debt|debt risk premium)\b", re.I), "MACRO_SOVEREIGN_SPREAD_WIDENING", 0.9),
-    (re.compile(r"\b(dollar shortage|usd squeeze|basis swap|global dollar liquidity)\b", re.I), "MACRO_DOLLAR_LIQUIDITY_SQUEEZE", 0.9),
+    (re.compile(r"\b(quantitative tightening|qt|balance sheet runoff|draining reserves|ycc exit)\b", re.I), "MACRO_QUANTITATIVE_TIGHTENING", 0.9),
+    (re.compile(r"\b(curve steepening|steepener|term premium expansion|long yields rising|jgb yields)\b", re.I), "MACRO_YIELD_CURVE_STEEPENING", 0.85),
+    (re.compile(r"\b(sovereign spread|widening spread|peripheral debt|debt risk premium|gilt turmoil)\b", re.I), "MACRO_SOVEREIGN_SPREAD_WIDENING", 0.9),
+    (re.compile(r"\b(dollar shortage|usd squeeze|basis swap|global dollar liquidity|fx intervention|yen carry unwind)\b", re.I), "MACRO_DOLLAR_LIQUIDITY_SQUEEZE", 0.9),
     # Microstructure
     (re.compile(r"\b(bid depth|order book bid|buying wall|institutional bid)\b", re.I), "MICRO_ORDER_BOOK_IMBALANCE_BID", 0.8),
     (re.compile(r"\b(ask depth|order book ask|selling wall|supply overhang)\b", re.I), "MICRO_ORDER_BOOK_IMBALANCE_ASK", 0.8),

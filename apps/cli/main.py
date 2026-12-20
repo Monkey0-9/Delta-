@@ -294,26 +294,37 @@ def scan(
     execution: str = typer.Option("SUPERVISED", "--execution"),
     symbols: str = typer.Option("", "--symbols", help="comma-separated override, e.g. AAPL,MSFT,NVDA"),
     mode: str = typer.Option("PAPER", "--mode", help="LIVE|PAPER|SIMULATION|RESEARCH|DEMO"),
+    simulation: bool = typer.Option(False, "--simulation", help="Explicitly opt into simulation data mode when offline"),
 ) -> None:
     """Run TODAY/WEEK/MONTH/YEAR opportunity scan (mode-badged, never silent demo)."""
     from config.mode import mode_banner, resolve_mode
-    from trader.service import run_scan
+    from trader.service import MarketDataUnavailableException, demo_candidates, run_scan
 
-    m = resolve_mode(mode)
+    m = resolve_mode("SIMULATION" if simulation else mode)
     typer.echo(mode_banner(m))
 
     mandate = _build_mandate_from_opts("TRADER-1", capital, horizon, risk, universe, execution, "VWAP")
-    candidates = None
-    if symbols.strip():
-        from trader.service import demo_candidates
+    prev_dm = os.environ.get("DATA_MODE")
+    try:
+        if simulation or mode.upper() == "SIMULATION":
+            os.environ["DATA_MODE"] = "SIMULATION"
+        candidates = None
+        if symbols.strip():
+            import dataclasses
 
-        syms = tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
-        object.__setattr__(mandate, "universe", syms) if False else None
-        import dataclasses
-
-        mandate = dataclasses.replace(mandate, universe=syms)
-        candidates = demo_candidates(mandate, horizon)
-    result, ranked, _summary, risk_text = run_scan(mandate, horizon, None, candidates)
+            syms = tuple(s.strip().upper() for s in symbols.split(",") if s.strip())
+            mandate = dataclasses.replace(mandate, universe=syms)
+            candidates = demo_candidates(mandate, horizon)
+        result, ranked, _summary, risk_text = run_scan(mandate, horizon, None, candidates)
+    except MarketDataUnavailableException as exc:
+        typer.echo(f"UNAVAILABLE: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        if simulation or mode.upper() == "SIMULATION":
+            if prev_dm is None:
+                os.environ.pop("DATA_MODE", None)
+            else:
+                os.environ["DATA_MODE"] = prev_dm
     typer.echo(result.render())
     typer.echo("")
     typer.echo(ranked.render())
@@ -401,9 +412,10 @@ def explain_trade(
     b: str = typer.Option(..., "--b", help="symbol B"),
     horizon: str = typer.Option("today", "--horizon"),
     universe: str = typer.Option("multi-asset", "--universe"),
+    simulation: bool = typer.Option(False, "--simulation", help="Explicitly opt into simulation data mode when offline"),
 ) -> None:
     """Explain Candidate A vs B on criteria + evidence (no trading)."""
-    from trader.service import demo_candidates, run_scan
+    from trader.service import MarketDataUnavailableException, demo_candidates, run_scan
     from decision.opportunity_ranker import explain_why
 
     mandate = _build_mandate_from_opts("TRADER-1", "1000000", horizon, "moderate", universe, "SUPERVISED", "VWAP")
@@ -411,7 +423,20 @@ def explain_trade(
 
     syms = (a.strip().upper(), b.strip().upper())
     mandate = dataclasses.replace(mandate, universe=syms)
-    result, _ranked, _s, _r = run_scan(mandate, horizon, None, demo_candidates(mandate, horizon))
+    prev_dm = os.environ.get("DATA_MODE")
+    try:
+        if simulation:
+            os.environ["DATA_MODE"] = "SIMULATION"
+        result, _ranked, _s, _r = run_scan(mandate, horizon, None, demo_candidates(mandate, horizon))
+    except MarketDataUnavailableException as exc:
+        typer.echo(f"UNAVAILABLE: {exc}", err=True)
+        raise typer.Exit(code=1)
+    finally:
+        if simulation:
+            if prev_dm is None:
+                os.environ.pop("DATA_MODE", None)
+            else:
+                os.environ["DATA_MODE"] = prev_dm
     by_sym = {o.symbol: o for o in result.opportunities}
     if a.upper() not in by_sym or b.upper() not in by_sym:
         typer.echo("unknown symbols in scan", err=True)
@@ -801,34 +826,82 @@ def watchlist_cmd(
     # US Equities
     if universe.lower() in ("us", "all"):
         for sym in ["SPY", "QQQ", "NVDA", "AAPL", "MSFT"]:
-            q = bridge.quote(sym)
-            px = float(q.get("price", 0.0))
-            chg = float(q.get("change", 0.0))
-            chg_pct = float(q.get("change_pct", 0.0))
-            prov = q.get("status", "AVAILABLE")
+            try:
+                q = bridge.quote(sym)
+                px = float(q.get("price", 0.0))
+                chg = float(q.get("change", 0.0))
+                chg_pct = float(q.get("change_pct", 0.0))
+                prov = q.get("status", "AVAILABLE")
+                vol = float(q.get("volume", 0.0))
+            except Exception:
+                px, chg, chg_pct, vol, prov = 0.0, 0.0, 0.0, 0.0, "UNAVAILABLE"
             items.append({
                 "symbol": sym,
                 "asset_class": "EQUITY_US",
                 "price": px,
                 "change": chg,
                 "change_pct": chg_pct,
-                "volume": float(q.get("volume", 0.0)),
+                "volume": vol,
+                "provenance": prov,
+            })
+
+    # Global Financial Centers (HKEX, CME, LSE, TSE, SSE, SZSE, NSE)
+    if universe.lower() in ("global", "all"):
+        global_specs = [
+            ("ES=F", "CME_FUTURES"),
+            ("GC=F", "CME_METALS"),
+            ("HSBA.L", "LSE_UK"),
+            ("7203.T", "TSE_JAPAN"),
+            ("0700.HK", "HKEX_HK"),
+            ("9988.HK", "HKEX_HK"),
+            ("600519.SS", "SSE_CHINA"),
+            ("300750.SZ", "SZSE_CHINA"),
+            ("RELIANCE.NS", "NSE_INDIA"),
+        ]
+        for sym, venue_tag in global_specs:
+            try:
+                q = bridge.quote(sym)
+                px = float(q.get("price", 0.0))
+                chg = float(q.get("change", 0.0))
+                chg_pct = float(q.get("change_pct", 0.0))
+                prov = q.get("status", "AVAILABLE")
+                vol = float(q.get("volume", 0.0))
+            except Exception:
+                px, chg, chg_pct, vol, prov = 0.0, 0.0, 0.0, 0.0, "UNAVAILABLE"
+            items.append({
+                "symbol": sym,
+                "asset_class": venue_tag,
+                "price": px,
+                "change": chg,
+                "change_pct": chg_pct,
+                "volume": vol,
                 "provenance": prov,
             })
 
     # Global Crypto 24/7
     if universe.lower() in ("crypto", "all"):
         for pair in ["BTC/USD", "ETH/USD", "SOL/USD"]:
-            cq = crypto_feed.get_quote(pair)
-            items.append({
-                "symbol": cq.symbol,
-                "asset_class": "CRYPTO_247",
-                "price": cq.price,
-                "change": round(cq.price - cq.low_24h, 2),
-                "change_pct": round(((cq.price - cq.low_24h) / cq.low_24h) * 100.0, 2) if cq.low_24h > 0 else 0.0,
-                "volume": cq.volume_24h,
-                "provenance": cq.provenance,
-            })
+            try:
+                cq = crypto_feed.get_quote(pair)
+                items.append({
+                    "symbol": cq.symbol,
+                    "asset_class": "CRYPTO_247",
+                    "price": cq.price,
+                    "change": round(cq.price - cq.low_24h, 2),
+                    "change_pct": round(((cq.price - cq.low_24h) / cq.low_24h) * 100.0, 2) if cq.low_24h > 0 else 0.0,
+                    "volume": cq.volume_24h,
+                    "provenance": cq.provenance,
+                })
+            except Exception:
+                items.append({
+                    "symbol": pair,
+                    "asset_class": "CRYPTO_247",
+                    "price": 0.0,
+                    "change": 0.0,
+                    "change_pct": 0.0,
+                    "volume": 0.0,
+                    "provenance": "UNAVAILABLE",
+                })
 
     if format_out.lower() == "json":
         typer.echo(json.dumps(items, indent=2))
@@ -1889,10 +1962,14 @@ def ncm_cmd(
         typer.echo(f"  {'Model':<30} {'Type':<8} {'p50 (µs)':<10} {'Factuality':<11} {'Halluc':<8} {'Inj Resist':<10} {'RAM':<8} {'$/1k':<6}")
         typer.echo("  " + "-" * 95)
         for name, m in rep.models.items():
+            def _fmt(value, spec, prefix=""):
+                return "UNAVAILABLE" if value is None else f"{prefix}{format(value, spec)}"
             typer.echo(
                 f"  {m.model_name:<30} {m.model_type:<8} {m.latency_p50_us:<10.1f} "
-                f"{m.factuality_score:<11.2%} {m.hallucination_rate:<8.2%} {m.prompt_injection_resistance:<10.2%} "
-                f"{m.ram_mb:<8.1f} ${m.cost_per_1k_queries_usd:<6.2f}"
+                f"{_fmt(m.factuality_score, '.2%'):<11} {_fmt(m.hallucination_rate, '.2%'):<11} "
+                f"{m.prompt_injection_resistance:<10.2%} "
+                f"{_fmt(m.ram_mb, '.1f'):<11} {_fmt(m.cost_per_1k_queries_usd, '.2f', '$'):<11} "
+                f"[{m.provenance_badge}]"
             )
         return
 

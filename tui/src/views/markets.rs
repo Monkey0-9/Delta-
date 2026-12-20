@@ -17,7 +17,7 @@ use crate::theme::ThemeStyles;
 pub fn render_markets_view(frame: &mut Frame, area: Rect, state: &ApplicationState) {
     let chunks = Layout::default()
         .direction(Direction::Horizontal)
-        .constraints([Constraint::Length(28), Constraint::Min(40), Constraint::Length(32)])
+        .constraints([Constraint::Length(31), Constraint::Min(40), Constraint::Length(32)])
         .split(area);
 
     // 1. Left: Watchlist & Symbol Selector
@@ -48,7 +48,7 @@ pub fn render_markets_view(frame: &mut Frame, area: Rect, state: &ApplicationSta
 
     let watchlist_table = Table::new(
         rows,
-        [Constraint::Length(10), Constraint::Length(10), Constraint::Min(8)],
+        [Constraint::Length(12), Constraint::Length(10), Constraint::Min(8)],
     )
     .header(Row::new(vec!["SYMBOL", "LAST", "CHG%"]).style(ThemeStyles::table_header()))
     .block(

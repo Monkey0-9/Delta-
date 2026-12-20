@@ -41,6 +41,35 @@ def test_fm_manifest_writer():
         assert "dataset_hash" in m and "seed" in m
 
 
+def test_fm_manifest_hash_covers_all_rows(tmp_path):
+    import json
+    from datasets import Dataset
+    from finance_model.training.qlora import TrainingConfig, write_run_manifest
+
+    rows = [{"prompt": f"p{i}", "completion": "x" * 250} for i in range(8)]
+    cfg = TrainingConfig(model_name="local-test", output_dir=str(tmp_path))
+    def fingerprint():
+        out = write_run_manifest(cfg, Dataset.from_list(rows), False, False, False)
+        return json.loads(out.read_text())["dataset_hash"]
+    original = fingerprint()
+    assert original == fingerprint()
+    rows[-1]["completion"] += "changed"
+    assert original != fingerprint()
+
+
+def test_fm_quantization_opt_out(monkeypatch):
+    from finance_model.training import qlora
+    observed = {}
+    monkeypatch.setattr(qlora, "build_quantization_config", lambda: pytest.fail("quantization requested"))
+    def load(name, **kwargs):
+        observed.update(kwargs)
+        return object()
+    monkeypatch.setattr(qlora.AutoModelForCausalLM, "from_pretrained", load)
+    _, actual = qlora._load_model(qlora.TrainingConfig("local", "unused", use_qlora=False))
+    assert not actual
+    assert "quantization_config" not in observed
+
+
 def test_news_novelty_materiality_real():
     from data.news.trust import novelty_score, materiality_score, score_news
     nov_fresh = novelty_score("FDA approves novel Alzheimer drug", ["Fed holds rates steady"])

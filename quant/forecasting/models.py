@@ -6,6 +6,7 @@ the standard validation gates.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -145,7 +146,7 @@ class ARModel:
         r = np.asarray(recent, dtype=np.float64)
         if len(r) < self._lags:
             raise ValueError("recent shorter than lags.")
-        return float(self._inner.predict(r[-self._lags :].reshape(1, -1))[0])
+        return float(self._inner.predict(r[-self._lags :][::-1].reshape(1, -1))[0])
 
 
 class QuantileModel:
@@ -199,14 +200,16 @@ def walk_forward_mse(model_fn, X: np.ndarray, y: np.ndarray, *, train: int, test
     """Chronological MSE: fit past, score future. Never shuffles."""
     from validation.walk_forward.splitter import walk_forward_splits
 
-    Xa = np.asarray(X, dtype=np.float64)
-    ya = np.asarray(y, dtype=np.float64)
+    Xa, ya = _check_xy(X, y)
     splits = walk_forward_splits(len(ya), train=train, test=test, step=step)
     errors: list[float] = []
     for s in splits:
         m = model_fn().fit(Xa[s.train_start : s.train_end], ya[s.train_start : s.train_end])
-        pred = m.predict(Xa[s.test_start : s.test_end])
-        errors.extend((float(p) - float(a)) ** 2 for p, a in zip(pred, ya[s.test_start : s.test_end]))
+        pred = np.asarray(m.predict(Xa[s.test_start : s.test_end]), dtype=np.float64)
+        actual = ya[s.test_start : s.test_end]
+        if pred.shape != actual.shape or not np.isfinite(pred).all():
+            raise ValueError("Model predictions must be finite and aligned with test targets")
+        errors.extend((float(p) - float(a)) ** 2 for p, a in zip(pred, actual))
     if not errors:
         raise ValueError("no walk-forward errors produced.")
     return sum(errors) / len(errors)
@@ -232,6 +235,8 @@ def require_baseline_win(scores_oos: dict[str, float], baseline: str = "ridge",
 
     Raises ValueError naming the violation — promotion code must call this.
     """
+    if any(not np.isfinite(score) or score < 0 for score in scores_oos.values()):
+        raise ValueError("OOS MSE scores must be finite and nonnegative")
     if baseline not in scores_oos:
         raise ValueError(f"baseline {baseline!r} missing from OOS scores")
     if candidate and candidate not in scores_oos:
@@ -245,6 +250,8 @@ def require_baseline_win(scores_oos: dict[str, float], baseline: str = "ridge",
 
 def feature_oos_gain(base_mse: float, with_feature_mse: float, min_gain: float = 0.0) -> bool:
     """Stage-2 E-rule: a feature earns its place only with OOS improvement."""
+    if any(not np.isfinite(value) or value < 0 for value in (base_mse, with_feature_mse, min_gain)):
+        raise ValueError("MSE and minimum gain must be finite and nonnegative")
     return (base_mse - with_feature_mse) > min_gain
 
 
@@ -267,3 +274,112 @@ class MultiHorizonForecaster:
 
     def predict(self, X: dict[str, np.ndarray]) -> dict[str, np.ndarray]:
         return {h: np.asarray(self._models[h].predict(np.asarray(X[h], dtype=np.float64))) for h in self._horizons}
+
+
+class HuberModel:
+    """Robust Huber linear regressor for fat-tailed financial distributions."""
+
+    name = "huber"
+
+    def __init__(self, epsilon: float = 1.35, alpha: float = 0.01, max_iter: int = 500) -> None:
+        from sklearn.linear_model import HuberRegressor
+
+        if epsilon <= 1.0 or alpha < 0:
+            raise ValueError("epsilon > 1.0 and alpha >= 0 required.")
+        self._m = HuberRegressor(epsilon=epsilon, alpha=alpha, max_iter=max_iter)
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> HuberModel:
+        X, y = _check_xy(X, y)
+        self._m.fit(X, y)
+        return self
+
+    def predict(self, X: np.ndarray) -> np.ndarray:
+        return np.asarray(self._m.predict(np.asarray(X, dtype=np.float64)))
+
+
+class ResidualLagModel:
+    """Shift-invariant wrapper: fits inner regressor on (X - X[:, -1]) -> (y - X[:, -1]).
+
+    Prevents tree and linear models from saturating or extrapolating poorly when
+    asset prices trend above/below the historical training range.
+    """
+
+    def __init__(self, inner_factory) -> None:
+        self._inner = inner_factory() if callable(inner_factory) else inner_factory
+        self.name = getattr(self._inner, "name", "residual_lag")
+
+    @staticmethod
+    def _transform(X: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        Xa = np.asarray(X, dtype=np.float64)
+        if Xa.ndim != 2 or Xa.shape[1] < 2:
+            raise ValueError("ResidualLagModel requires 2D X with at least 2 lag columns.")
+        anchor = Xa[:, -1]
+        diffs = np.column_stack([Xa[:, :-1] - anchor[:, None], Xa[:, 1:] - Xa[:, :-1]])
+        return diffs, anchor
+
+    def fit(self, X: np.ndarray, y: np.ndarray) -> ResidualLagModel:
+        Xa, ya = _check_xy(X, y)
+        feats, anchor = self._transform(Xa)
+        self._inner.fit(feats, ya - anchor)
+        return self
+
+    def predict(self, X: np.ndarray):
+        feats, anchor = self._transform(X)
+        pred = self._inner.predict(feats)
+        if isinstance(pred, dict):
+            return {q: anchor + np.asarray(vals, dtype=np.float64) for q, vals in pred.items()}
+        return anchor + np.asarray(pred, dtype=np.float64)
+
+
+def validation_simplex_weights(
+    val_predictions: dict[str, np.ndarray],
+    val_truth: np.ndarray,
+    *,
+    temperature: float = 1.0,
+) -> dict[str, float]:
+    """Compute non-negative simplex weights over models using validation MSE only."""
+    truth = np.asarray(val_truth, dtype=np.float64)
+    if truth.ndim != 1 or len(truth) == 0 or not np.isfinite(truth).all():
+        raise ValueError("val_truth must be a non-empty finite 1D array.")
+    if not val_predictions:
+        raise ValueError("val_predictions cannot be empty.")
+    mses: dict[str, float] = {}
+    for name, pred in val_predictions.items():
+        p = np.asarray(pred, dtype=np.float64)
+        if p.shape != truth.shape or not np.isfinite(p).all():
+            continue
+        mses[name] = max(float(np.mean((p - truth) ** 2)), 1e-12)
+    if not mses:
+        raise ValueError("No valid finite model predictions for ensemble weighting.")
+    min_mse = min(mses.values())
+    scale = max(min_mse * max(temperature, 1e-3), 1e-12)
+    logits = {name: math.exp(-((mse - min_mse) / scale)) for name, mse in mses.items()}
+    total = sum(logits.values()) or 1.0
+    return {name: w / total for name, w in logits.items()}
+
+
+class ConformalIntervalCalibrator:
+    """Distribution-free split-conformal prediction intervals from validation residuals."""
+
+    def __init__(self, alpha: float = 0.10) -> None:
+        if not 0.0 < alpha < 1.0:
+            raise ValueError("alpha must be in (0, 1).")
+        self.alpha = alpha
+        self.radius_: float | None = None
+
+    def fit(self, val_pred: np.ndarray, val_truth: np.ndarray) -> ConformalIntervalCalibrator:
+        p = np.asarray(val_pred, dtype=np.float64)
+        y = np.asarray(val_truth, dtype=np.float64)
+        if p.shape != y.shape or len(p) == 0 or not (np.isfinite(p).all() and np.isfinite(y).all()):
+            raise ValueError("Aligned finite validation arrays required.")
+        resid = np.abs(y - p)
+        n = len(resid)
+        q_level = min(1.0, math.ceil((n + 1) * (1.0 - self.alpha)) / n)
+        self.radius_ = float(np.quantile(resid, q_level, method="higher"))
+        return self
+
+    def interval(self, point_pred: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        if self.radius_ is None:
+            raise ValueError("ConformalIntervalCalibrator not fitted.")
+        p = np.asarray(point_pred, dtype=np.float64)
+        return p - self.radius_, p + self.radius_

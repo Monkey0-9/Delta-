@@ -35,13 +35,17 @@ class RiskDecision:
 
 def validate_intent(intent: TradeIntent) -> list[str]:
     errors: list[str] = []
-    if intent.quantity <= 0:
-        errors.append("quantity must be positive")
-    if intent.limit_price is not None and intent.limit_price <= 0:
-        errors.append("limit price must be positive")
-    if not intent.idempotency_key:
+    if not isinstance(intent.quantity, Decimal) or not intent.quantity.is_finite() or intent.quantity <= 0:
+        errors.append("quantity must be finite and positive")
+    if intent.limit_price is not None and (
+        not isinstance(intent.limit_price, Decimal) or not intent.limit_price.is_finite() or intent.limit_price <= 0
+    ):
+        errors.append("limit price must be finite and positive")
+    if intent.side not in ("buy", "sell"):
+        errors.append("side must be buy or sell")
+    if not isinstance(intent.idempotency_key, str) or not intent.idempotency_key.strip():
         errors.append("idempotency_key required")
-    if not intent.authorized:
+    if intent.authorized is not True:
         errors.append("missing authorization")
     # W94: Reject trades with synthetic or demo price sources
     if intent.price_source in ("demo_fallback", "synthetic", "hash_seeded"):

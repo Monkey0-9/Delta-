@@ -16,6 +16,7 @@ def _intent(**kw) -> TradeIntent:
     base = dict(
         order_id=uuid4(), instrument_id=uuid4(), side="buy",
         quantity=Decimal("10"), idempotency_key=f"k-{uuid4().hex[:8]}", authorized=True,
+        price_source="paper",
     )
     base.update(kw)
     return TradeIntent(**base)

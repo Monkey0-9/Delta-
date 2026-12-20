@@ -13,6 +13,7 @@ import signal
 import subprocess
 import sys
 import time
+import psutil
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, Optional, Tuple
@@ -39,8 +40,14 @@ def is_daemon_running() -> Tuple[bool, Optional[int]]:
         return False, None
     try:
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        # Probe process existence via signal 0
-        os.kill(pid, 0)
+        # os.kill(pid, 0) terminates processes on Windows. Use a portable,
+        # read-only process probe and verify identity before allowing stop.
+        process = psutil.Process(pid)
+        if not process.is_running() or not any(
+            "delta_os.daemon_service" in arg for arg in process.cmdline()
+        ):
+            pid_file.unlink(missing_ok=True)
+            return False, None
 
         # Verify process identity via /proc/{pid}/cmdline to prevent PID reuse on Linux
         cmdline_path = Path(f"/proc/{pid}/cmdline")
@@ -54,7 +61,7 @@ def is_daemon_running() -> Tuple[bool, Optional[int]]:
             except (PermissionError, ProcessLookupError):
                 pass
         return True, pid
-    except (ValueError, OSError, ProcessLookupError):
+    except (ValueError, OSError, ProcessLookupError, psutil.Error):
         # Stale PID file
         try:
             pid_file.unlink(missing_ok=True)
@@ -108,6 +115,13 @@ def start_daemon(max_dd: float = 2.0, interval_s: float = 3.0) -> Dict[str, Any]
             try:
                 hb = json.loads(hb_file.read_text(encoding="utf-8"))
                 if hb.get("ready") and hb.get("last_successful_cycle_utc"):
+                    # Windows virtualenv launchers start a separate Python
+                    # worker. Persist the worker identity used by heartbeats.
+                    worker_pid = hb.get("pid")
+                    if not isinstance(worker_pid, int) or worker_pid <= 0:
+                        continue
+                    pid = worker_pid
+                    pid_file.write_text(str(pid), encoding="utf-8")
                     readiness_achieved = True
                     break
             except Exception:
@@ -126,7 +140,7 @@ def start_daemon(max_dd: float = 2.0, interval_s: float = 3.0) -> Dict[str, Any]
         pid_file.unlink(missing_ok=True)
         return {"status": "FAILED", "message": "Readiness deadline expired without a successful risk monitoring cycle."}
 
-    return {"status": "STARTED", "pid": proc.pid, "log": str(log_file)}
+    return {"status": "STARTED", "pid": pid, "log": str(log_file)}
 
 
 def stop_daemon() -> Dict[str, Any]:
@@ -146,7 +160,8 @@ def stop_daemon() -> Dict[str, Any]:
         for _ in range(20):
             time.sleep(0.15)
             try:
-                os.kill(pid, 0)
+                if not psutil.pid_exists(pid):
+                    break
             except OSError:
                 break
         else:

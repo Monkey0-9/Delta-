@@ -22,6 +22,10 @@ class Fill:
     executed_at: datetime = field(default_factory=utc_now)
 
     def __post_init__(self) -> None:
+        for name in ("quantity", "price", "fee", "slippage"):
+            value = getattr(self, name)
+            if not isinstance(value, Decimal) or not value.is_finite():
+                raise ValueError(f"Fill {name} must be a finite Decimal.")
         if self.quantity <= Decimal("0"):
             raise ValueError("Fill quantity must be positive.")
 

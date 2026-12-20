@@ -77,7 +77,7 @@ def run(workdir: Path, cycles: int = 50, flap_every: int = 10,
     journal = OmsJournal(jpath)
     board = KillSwitchBoard()
     gw = OrderGateway(firewall=RiskFirewall(kill_switch=board))
-    paper = PaperBroker({"SPY": 100.0})
+    paper = PaperBroker({"SPY": 100.0}, kill_board=board)
 
     orders = fills = mismatches = errors = flaps = replays = 0
     hypothetical_fills = 0

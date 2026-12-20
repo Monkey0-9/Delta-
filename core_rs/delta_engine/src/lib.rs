@@ -53,9 +53,28 @@ impl RiskGate {
         if order.qty.0 <= 0 {
             return Err(DeltaError::NonPositiveValue("order.qty"));
         }
+        if ref_price.0 <= 0 {
+            return Err(DeltaError::NonPositiveValue("ref_price"));
+        }
+        if order.order_type == OrderType::Limit
+            && !matches!(order.limit_price, Some(price) if price.0 > 0)
+        {
+            return Err(DeltaError::InvalidConfig("limit order requires positive limit_price"));
+        }
+        if let Some(&prev_ns) = self.recent_order_ts_ns.back() {
+            if order.ts_ns < prev_ns {
+                return Err(DeltaError::OutOfOrderTimestamp { prev_ns, got_ns: order.ts_ns });
+            }
+        }
 
         // Stale-data circuit breaker
         if let Some(mkt_ts) = last_market_ts_ns {
+            if order.ts_ns < mkt_ts {
+                return Err(DeltaError::OutOfOrderTimestamp {
+                    prev_ns: mkt_ts,
+                    got_ns: order.ts_ns,
+                });
+            }
             let age = order.ts_ns.saturating_sub(mkt_ts);
             if age > self.limits.max_staleness_ns {
                 return Err(DeltaError::RiskRejected(RejectReason::StaleMarketData {
@@ -439,6 +458,9 @@ impl ExecutionSimulator {
         ts_ns: TimestampNs,
         price: Price,
     ) -> Result<(), DeltaError> {
+        if price.0 <= 0 {
+            return Err(DeltaError::NonPositiveValue("market_price"));
+        }
         if let Some(prev) = self.global_last_ts_ns {
             if ts_ns < prev {
                 return Err(DeltaError::OutOfOrderTimestamp {
@@ -527,7 +549,7 @@ impl ExecutionSimulator {
             match ob.estimate_fill_price(order.side, order.qty) {
                 Ok(vwap_px) => {
                     let slip = Money(
-                        ((vwap_px.0 - mkt_px.0).abs() as i128 * order.qty.0 as i128) / SCALE_I128,
+                        ((vwap_px.0 as i128 - mkt_px.0 as i128).abs() * order.qty.0 as i128) / SCALE_I128,
                     );
                     (order.qty, vwap_px, slip)
                 }
@@ -544,12 +566,42 @@ impl ExecutionSimulator {
                 Side::Buy => (mkt_px.0 as i128) + slip_delta,
                 Side::Sell => ((mkt_px.0 as i128) - slip_delta).max(1),
             };
+            let fill_px_raw = i64::try_from(fill_px_raw)
+                .map_err(|_| DeltaError::ArithmeticOverflow("slippage fill price"))?;
             (
                 order.qty,
-                Price(fill_px_raw as i64),
+                Price(fill_px_raw),
                 Money((slip_delta * order.qty.0 as i128) / SCALE_I128),
             )
         };
+
+        // A marketable reference quote does not authorize a worse execution
+        // price than the client's limit (including modeled impact/slippage).
+        if order.order_type == OrderType::Limit {
+            if let Some(limit) = order.limit_price {
+                let beyond_limit = match order.side {
+                    Side::Buy => fill_price.0 > limit.0,
+                    Side::Sell => fill_price.0 < limit.0,
+                };
+                if beyond_limit {
+                    self.order_statuses.insert(order.client_order_id, OrderStatus::Canceled);
+                    return Ok(None);
+                }
+            }
+        }
+
+        let execution_notional = Money::from_price_qty(fill_price, fill_qty)?;
+        let rejection = if execution_notional.0 > self.risk_gate.limits.max_order_notional.0 {
+            Some(RejectReason::MaxOrderNotionalExceeded)
+        } else if gross.checked_add(execution_notional)?.0 > self.risk_gate.limits.max_gross_exposure.0 {
+            Some(RejectReason::MaxGrossExposureExceeded)
+        } else {
+            None
+        };
+        if let Some(reason) = rejection {
+            self.order_statuses.insert(order.client_order_id, OrderStatus::Rejected);
+            return Err(DeltaError::RiskRejected(reason));
+        }
 
         let fee_bps = if is_maker {
             self.fee_schedule.maker_bps

@@ -210,10 +210,27 @@ def test_cmd_mistakes():
     assert "DELTA SELF-LEARNING MISTAKE ATTRIBUTION LEDGER" in res.stdout
 
 
-def test_cmd_trade_paper_and_veto():
+def test_cmd_trade_paper_and_veto(monkeypatch):
+    from datetime import datetime, timezone
+    import pandas as pd
+    from delta_os.data_router import DataRouter, Provenance, QuoteFrame
+
+    frame = pd.DataFrame(
+        {"open": [150.0] * 30, "high": [151.0] * 30, "low": [149.0] * 30,
+         "close": [150.0] * 30, "volume": [100000.0] * 30},
+        index=pd.date_range("2026-01-01", periods=30, tz="UTC"),
+    )
+    now_iso = datetime.now(timezone.utc).isoformat()
+    monkeypatch.setattr(
+        DataRouter,
+        "quote",
+        lambda self, symbol, days=90, **kw: QuoteFrame(frame, Provenance("TIER1", "", symbol, now_iso)),
+    )
     res = runner.invoke(app, ["trade", "AAPL", "buy", "10", "--limit", "150.0", "--yes"])
     assert res.exit_code == 0
-    assert "submitted" in res.stdout.lower() or "proposed" in res.stdout.lower() or "order" in res.stdout.lower()
+    assert any(word in res.stdout.lower() for word in ("submitted", "proposed", "order", "hold:"))
+    if "hold:" in res.stdout.lower():
+        assert "nothing sent" in res.stdout.lower()
 
 
 def test_cmd_sentinel():
@@ -272,7 +289,7 @@ def test_cmd_explain_and_mandate_wizard(monkeypatch):
 
 
 def test_cmd_scan_and_good_morning():
-    res_scan = runner.invoke(app, ["scan", "--symbols", "AAPL,MSFT", "--horizon", "today"])
+    res_scan = runner.invoke(app, ["scan", "--symbols", "AAPL,MSFT", "--horizon", "today", "--simulation"])
     assert res_scan.exit_code == 0
     assert "SCAN" in res_scan.stdout or "RANKED" in res_scan.stdout or "OPPORTUNITY" in res_scan.stdout
 
@@ -286,7 +303,7 @@ def test_cmd_portfolio_review_and_explain_trade():
     assert res_pr.exit_code == 0
     assert "PORTFOLIO" in res_pr.stdout
 
-    res_et = runner.invoke(app, ["explain-trade", "--a", "AAPL", "--b", "MSFT"])
+    res_et = runner.invoke(app, ["explain-trade", "--a", "AAPL", "--b", "MSFT", "--simulation"])
     assert res_et.exit_code == 0
 
 

@@ -89,7 +89,14 @@ def atomic_write_json(path, payload: dict) -> None:
     replaced = False
     try:
         tmp.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        for attempt in range(5):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:
+                if attempt == 4:
+                    raise
+                time.sleep(0.005 * (attempt + 1))
         replaced = True
     finally:
         if not replaced:
@@ -188,9 +195,9 @@ def _read_session_dict(path, backup: bool = True) -> tuple[dict, bool]:
 
 
 def read_persisted_safety_mode() -> str | None:
-    """Best-effort HALT marker read. Missing -> None; corrupt -> warn + None.
+    """Fail-closed HALT marker read. Missing -> None; corrupt -> HALTED.
 
-    Pure read: never writes a backup, just warns and boots defaults.
+    Pure read: never writes a backup; unreadable state keeps trading halted.
     """
     try:
         p = _session_path()

@@ -50,16 +50,24 @@ pub fn render_help_modal(frame: &mut Frame, area: Rect, state: &ApplicationState
             Span::styled("       Open Command Palette (search views, tools, actions)", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
+            Span::styled("  Ctrl+M", ThemeStyles::accent()),
+            Span::styled("       Select AI Model (/models for Models view)", ThemeStyles::secondary_text()),
+        ]),
+        Line::from(vec![
+            Span::styled("  Ctrl+A", ThemeStyles::accent()),
+            Span::styled("       Select Quant Agent (/agents for Agents view)", ThemeStyles::secondary_text()),
+        ]),
+        Line::from(vec![
+            Span::styled("  Ctrl+S", ThemeStyles::accent()),
+            Span::styled("       Select Workspace Session (/system for System view)", ThemeStyles::secondary_text()),
+        ]),
+        Line::from(vec![
             Span::styled("  Ctrl+P", ThemeStyles::accent()),
             Span::styled("       Portfolio (positions, exposure, unrealized/realized P&L)", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
             Span::styled("  Ctrl+R", ThemeStyles::accent()),
             Span::styled("       Research (quantitative research, hypothesis & models)", ThemeStyles::secondary_text()),
-        ]),
-        Line::from(vec![
-            Span::styled("  Ctrl+M", ThemeStyles::accent()),
-            Span::styled("       Markets (quotes, OHLC bars, volume & volatility)", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
             Span::styled("  Ctrl+O", ThemeStyles::accent()),
@@ -78,28 +86,24 @@ pub fn render_help_modal(frame: &mut Frame, area: Rect, state: &ApplicationState
             Span::styled("       Logs (audit trail, subsystem events & diagnostics)", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
-            Span::styled("  Ctrl+S", ThemeStyles::accent()),
-            Span::styled("       System (broker connection, feeds, hardware, latency)", ThemeStyles::secondary_text()),
-        ]),
-        Line::from(vec![
             Span::styled("  Ctrl+Shift+K ", ThemeStyles::critical()),
             Span::styled("Emergency Kill Switch (halt all execution)", ThemeStyles::critical()),
         ]),
         Line::from(vec![
             Span::styled("  Tab / S-Tab  ", ThemeStyles::accent()),
-            Span::styled("Move focus between workspace panels", ThemeStyles::secondary_text()),
+            Span::styled("Cycle across all 11 workspace views", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
             Span::styled("  ↑ / ↓        ", ThemeStyles::accent()),
-            Span::styled("Navigate tables, orders, and position rows", ThemeStyles::secondary_text()),
+            Span::styled("Navigate watchlist, orders, and position rows", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
             Span::styled("  Esc          ", ThemeStyles::accent()),
-            Span::styled("Close modal / Clear input buffer", ThemeStyles::secondary_text()),
+            Span::styled("Close modal / Clear input / Return Home", ThemeStyles::secondary_text()),
         ]),
         Line::from(vec![
-            Span::styled("  q            ", ThemeStyles::accent()),
-            Span::styled("Safely exit terminal (only when not editing input)", ThemeStyles::secondary_text()),
+            Span::styled("  Ctrl+C /quit ", ThemeStyles::accent()),
+            Span::styled("Safely exit terminal (Ctrl+C when input empty)", ThemeStyles::secondary_text()),
         ]),
         Line::from(""),
         Line::from(vec![

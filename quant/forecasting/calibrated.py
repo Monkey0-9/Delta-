@@ -28,6 +28,8 @@ def calibration_report(
     """ECE/Brier/log-loss report with promotion thresholds. Fail-closed."""
     if len(probs) != len(outcomes) or not probs:
         raise ValueError("need non-empty aligned inputs.")
+    if not max_brier.is_finite() or not max_ece.is_finite() or max_brier < 0 or max_ece < 0:
+        raise ValueError("calibration thresholds must be finite and nonnegative")
     b = brier_score(probs, outcomes)
     e = expected_calibration_error(probs, outcomes, bins=bins)
     ll = log_loss(probs, outcomes)

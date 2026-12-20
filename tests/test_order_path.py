@@ -178,14 +178,15 @@ def test_ems_bypass_refused_without_gateway():
 
 
 def test_ems_routed_via_firewall_with_audit():
-    from execution.ems.adapter import EMS, ExecutionRequest
+    from execution.ems.adapter import EMS, ExecutionRequest, ExecutionRiskContext
     from execution.paper.broker import PaperBroker
     from risk.firewall.firewall import RiskFirewall
 
     fw = RiskFirewall()
     paper = PaperBroker({"SPY": 100.0})
     ems = EMS(paper, firewall=fw)
-    ack = ems.submit(ExecutionRequest("routed-1", "SPY", 10.0))
+    context = ExecutionRiskContext(Decimal("100"), Decimal("0"), 0.0, "paper")
+    ack = ems.submit(ExecutionRequest("routed-1", "SPY", 10.0), risk_context=context)
     assert ack.accepted
     assert "routed-1" in paper.orders
     assert "routed-1" in fw._seen_keys  # firewall saw it
@@ -207,6 +208,47 @@ def test_ems_firewall_kill_blocks_venue():
     assert not ack.accepted
     assert "kill" in ack.message.lower()
     assert "kill-1" not in paper.orders  # venue never touched
+
+
+@pytest.mark.parametrize("context_changes,reason", [
+    (None, "missing_current_position"),
+    ({"data_age_s": 100_000.0}, "stale_market_data"),
+    ({"price_source": "unknown"}, "unverified_price_source"),
+    ({"ref_price": Decimal("NaN")}, "invalid reference price"),
+    ({"current_position": Decimal("Infinity")}, "non-finite current_position"),
+    ({"portfolio_gross": Decimal("NaN")}, "non-finite portfolio_gross"),
+])
+def test_ems_invalid_risk_context_never_reaches_venue(context_changes, reason):
+    from execution.ems.adapter import EMS, ExecutionRequest, ExecutionRiskContext
+    from execution.paper.broker import PaperBroker
+    from risk.firewall.firewall import RiskFirewall
+
+    paper = PaperBroker({"SPY": 100.0})
+    fw = RiskFirewall()
+    ems = EMS(paper, firewall=fw)
+    context = None
+    if context_changes is not None:
+        inputs = dict(ref_price=Decimal("100"), current_position=Decimal("0"),
+                      data_age_s=0.0, price_source="paper")
+        inputs.update(context_changes)
+        context = ExecutionRiskContext(**inputs)
+    ack = ems.submit(ExecutionRequest("invalid-context", "SPY", 10.0), risk_context=context)
+    assert not ack.accepted
+    assert reason in ack.message
+    assert paper.orders == {}
+    assert "invalid-context" not in fw._seen_keys
+
+
+@pytest.mark.parametrize("quantity", [float("nan"), float("inf"), -1.0, 0.0])
+def test_ems_invalid_quantity_refused(quantity):
+    from execution.ems.adapter import EMS, ExecutionRequest
+    from execution.paper.broker import PaperBroker
+    from risk.firewall.firewall import RiskFirewall
+
+    paper = PaperBroker({"SPY": 100.0})
+    with pytest.raises(ValueError, match="invalid execution quantity"):
+        EMS(paper, firewall=RiskFirewall()).submit(ExecutionRequest("invalid", "SPY", quantity))
+    assert paper.orders == {}
 
 
 # 6. PAPER without evidence refused ---------------------------------------------
@@ -283,9 +325,9 @@ def test_pre_trade_probe_does_not_reserve_firewall_keys():
     assert set(fw._seen_keys) == before  # probe rolled back, nothing burned
 
 
-# FIX 4. venue-raises-once → retry same order_id succeeds -------------------------
-def test_ems_retry_after_venue_error_succeeds():
-    from execution.ems.adapter import EMS, ExecutionAck, ExecutionRequest
+# A lost acknowledgement must never permit a duplicate broker submission.
+def test_ems_uncertain_venue_outcome_requires_reconciliation():
+    from execution.ems.adapter import EMS, ExecutionAck, ExecutionRequest, ExecutionRiskContext
     from risk.firewall.firewall import RiskFirewall
 
     class _FlakyVenue:
@@ -300,12 +342,15 @@ def test_ems_retry_after_venue_error_succeeds():
 
     fw = RiskFirewall()
     ems = EMS(_FlakyVenue(), firewall=fw)
-    first = ems.submit(ExecutionRequest("retry-1", "SPY", 10.0))
+    context = ExecutionRiskContext(Decimal("100"), Decimal("0"), 0.0, "paper")
+    first = ems.submit(ExecutionRequest("retry-1", "SPY", 10.0), risk_context=context)
     assert not first.accepted
-    assert "retryable" in first.message.lower()
-    assert "retry-1" not in fw._seen_keys  # key released, not burned
-    second = ems.submit(ExecutionRequest("retry-1", "SPY", 10.0))
-    assert second.accepted  # same order_id admitted on retry
+    assert "reconciliation required" in first.message.lower()
+    assert "retry-1" in fw._seen_keys
+    second = ems.submit(ExecutionRequest("retry-1", "SPY", 10.0), risk_context=context)
+    assert not second.accepted
+    assert "duplicate_idempotency_key" in second.message
+    assert ems.venue.calls == 1
 
 
 # FIX 5a. mutated economics with the same order id refused --------------------------

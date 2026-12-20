@@ -65,9 +65,14 @@ def test_security_workflow_pins_fresh():
 
 
 def test_requirements_cover_training_imports():
-    req = (ROOT / "requirements.txt").read_text(encoding="utf-8")
-    for dep in ("datasets", "peft", "accelerate", "pyyaml"):
-        assert re.search(rf"(?m)^{dep}[>=<]", req), f"{dep} missing from requirements"
+    import tomllib
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    ml = project["optional-dependencies"]["ml"]
+    for dep in ("datasets", "peft", "accelerate"):
+        assert any(re.match(rf"^{dep}[>=<]", req) for req in ml), f"{dep} missing from ML extra"
+    assert any(req.startswith("pyyaml>=") for req in project["dependencies"])
+    ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    assert '".[dev,research,ml]"' in ci, "full CI must install training dependencies"
     # And the modules genuinely import (collection can no longer ModuleNotFound).
     import datasets  # noqa: F401
     import peft  # noqa: F401

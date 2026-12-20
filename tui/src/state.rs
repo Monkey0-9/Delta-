@@ -222,6 +222,12 @@ impl Default for MarketState {
                 "AAPL".into(),
                 "MSFT".into(),
                 "TSLA".into(),
+                "ES=F".into(),
+                "0700.HK".into(),
+                "7203.T".into(),
+                "HSBA.L".into(),
+                "600519.SS".into(),
+                "300750.SZ".into(),
             ],
             selected_idx: 0,
         }

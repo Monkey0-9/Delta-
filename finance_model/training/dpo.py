@@ -4,7 +4,17 @@ import argparse
 
 from datasets import load_dataset
 from peft import LoraConfig
-from trl import DPOConfig, DPOTrainer
+
+
+def validate_preference_dataset(dataset) -> None:
+    if not len(dataset):
+        raise ValueError("Preference dataset is empty")
+    for row in dataset:
+        if not all(isinstance(row.get(k), str) and row[k].strip()
+                   for k in ("prompt", "chosen", "rejected")):
+            raise ValueError("Preference rows require non-empty prompt, chosen and rejected strings")
+        if row["chosen"].strip() == row["rejected"].strip():
+            raise ValueError("Chosen and rejected responses must differ")
 
 
 def train(
@@ -17,6 +27,10 @@ def train(
         data_files=dataset_path,
         split="train",
     )
+    validate_preference_dataset(dataset)
+    from trl import DPOConfig, DPOTrainer
+    from finance_model.training.runtime import TrainingRuntime
+    runtime = TrainingRuntime.detect()
 
     peft_config = LoraConfig(
         r=64,
@@ -38,7 +52,8 @@ def train(
         per_device_train_batch_size=1,
         gradient_accumulation_steps=16,
         learning_rate=5e-6,
-        bf16=True,
+        bf16=runtime.bf16,
+        fp16=runtime.fp16,
         max_length=8192,
         logging_steps=10,
         report_to="none",

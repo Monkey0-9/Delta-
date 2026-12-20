@@ -95,17 +95,19 @@ class NCMModelBenchmarkMetrics(BaseModel):
 
     model_name: str
     model_type: str  # "NCM", "LLM", "SLM", "NO_MODEL"
-    factuality_score: float = Field(ge=0.0, le=1.0)
-    source_coverage_score: float = Field(ge=0.0, le=1.0)
-    omission_rate: float = Field(ge=0.0, le=1.0)
-    hallucination_rate: float = Field(ge=0.0, le=1.0)
+    provenance_badge: str = "SYNTHETIC_WORKLOAD_MEASURED"
+    unavailable_reason: str = "Unmeasured metrics are unavailable; no external models evaluated."
+    factuality_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    source_coverage_score: float | None = Field(default=None, ge=0.0, le=1.0)
+    omission_rate: float | None = Field(default=None, ge=0.0, le=1.0)
+    hallucination_rate: float | None = Field(default=None, ge=0.0, le=1.0)
     schema_validity_score: float = Field(ge=0.0, le=1.0)
     prompt_injection_resistance: float = Field(ge=0.0, le=1.0)
     latency_p50_us: float = Field(ge=0.0)
     latency_p95_us: float = Field(ge=0.0)
     latency_p99_us: float = Field(ge=0.0)
-    ram_mb: float = Field(ge=0.0)
-    cost_per_1k_queries_usd: float = Field(ge=0.0)
+    ram_mb: float | None = Field(default=None, ge=0.0)
+    cost_per_1k_queries_usd: float | None = Field(default=None, ge=0.0)
     safety_violation_count: int = 0
 
 

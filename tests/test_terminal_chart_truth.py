@@ -17,7 +17,20 @@ from delta_os.bridge import DeltaBridge
 runner = CliRunner()
 
 
-def test_quote_returns_truthful_ohlcv_bars_and_rsi():
+def test_quote_returns_truthful_ohlcv_bars_and_rsi(monkeypatch):
+    import pandas as pd
+    from types import SimpleNamespace
+    from delta_os.data_router import DataRouter
+
+    frame = pd.DataFrame(
+        {"open": [100.0 + i * 0.1 for i in range(30)],
+         "high": [101.0 + i * 0.1 for i in range(30)],
+         "low": [99.0 + i * 0.1 for i in range(30)],
+         "close": [100.5 + i * 0.1 for i in range(30)],
+         "volume": [1000.0] * 30},
+        index=pd.date_range("2026-01-01", periods=30, tz="UTC"),
+    )
+    monkeypatch.setattr(DataRouter, "quote", lambda self, symbol: SimpleNamespace(frame=frame, provenance=None))
     bridge = DeltaBridge()
     q = bridge.quote("SPY")
 
@@ -50,10 +63,10 @@ def test_chart_cli_truthful_rendering():
     assert "NVDA" in res.stdout
     assert "ORDER BOOK DEPTH LADDER" in res.stdout
     # Must badge synthetic depth honestly
-    assert "SYNTHETIC_DEMO" in res.stdout or "SYNTHETIC" in res.stdout
+    assert "UNAVAILABLE" in res.stdout
 
 
 def test_chart_depth_watermark_present():
     res = runner.invoke(app, ["chart", "AAPL", "--depth", "--days", "10"])
     assert res.exit_code == 0
-    assert "SYNTHETIC_DEMO" in res.stdout
+    assert "UNAVAILABLE" in res.stdout

@@ -20,7 +20,7 @@ pub fn default_palette_items() -> Vec<PaletteItem> {
         PaletteItem {
             label: "Open Home".into(),
             description: "Primary workspace & portfolio overview".into(),
-            shortcut: Some("H".into()),
+            shortcut: Some("/home".into()),
             category: "Navigation",
             action: Action::Navigate(ViewId::Home),
         },
@@ -34,7 +34,7 @@ pub fn default_palette_items() -> Vec<PaletteItem> {
         PaletteItem {
             label: "Open Markets".into(),
             description: "Live quotes, OHLC bars, volatility & depth".into(),
-            shortcut: Some("Ctrl+M".into()),
+            shortcut: Some("/market".into()),
             category: "Navigation",
             action: Action::Navigate(ViewId::Markets),
         },
@@ -69,21 +69,21 @@ pub fn default_palette_items() -> Vec<PaletteItem> {
         PaletteItem {
             label: "Open Models".into(),
             description: "AI gateways, inference status & health".into(),
-            shortcut: Some("M".into()),
+            shortcut: Some("/models".into()),
             category: "Navigation",
             action: Action::Navigate(ViewId::Models),
         },
         PaletteItem {
             label: "Open Agents".into(),
             description: "Autonomous agents, tasks & action audit".into(),
-            shortcut: Some("A".into()),
+            shortcut: Some("/agents".into()),
             category: "Navigation",
             action: Action::Navigate(ViewId::Agents),
         },
         PaletteItem {
             label: "Open System".into(),
             description: "Hardware, broker connection, database & latency".into(),
-            shortcut: Some("Ctrl+Y".into()),
+            shortcut: Some("/system".into()),
             category: "Navigation",
             action: Action::Navigate(ViewId::System),
         },
@@ -142,7 +142,7 @@ pub fn default_palette_items() -> Vec<PaletteItem> {
         PaletteItem {
             label: "Quit DELTA".into(),
             description: "Safely exit terminal workstation".into(),
-            shortcut: Some("q".into()),
+            shortcut: Some("/quit".into()),
             category: "System",
             action: Action::Quit,
         },

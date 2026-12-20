@@ -5,14 +5,14 @@ import numpy as np
 
 
 def test_deltabench_metrics_and_ci_gate():
-    from bench.DeltaBench.suite import (brier, information_coefficient, mae,
+    from benchmark.delta_suite import (brier, information_coefficient, mae,
                                         max_drawdown, regression_gate, rmse, sharpe)
     y = np.array([0.01, 0.02, -0.01, 0.03])
     p = np.array([0.011, 0.019, -0.009, 0.028])
     assert mae(y, p) < 0.01 and rmse(y, p) < 0.01
     assert information_coefficient(y, p) > 0.9
     assert brier(np.array([0, 1, 1]), np.array([0.1, 0.9, 0.8])) < 0.1
-    assert sharpe(np.array([0.01] * 100)) > 5
+    assert sharpe(np.array([0.005, 0.015] * 50)) > 5
     assert max_drawdown(np.array([100.0, 110.0, 105.0, 120.0])) < 0.05
     scores = regression_gate(y, p)
     assert all(s.passed for s in scores)

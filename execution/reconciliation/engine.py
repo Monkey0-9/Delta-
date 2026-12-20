@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import Enum
+from math import isfinite
 from typing import Mapping
 
 
@@ -87,10 +88,13 @@ class ReconciliationEngine:
         recommendation with a reason in ``message``; the caller owns the
         halt decision (no kill wiring here).
         """
+        if not isfinite(price_tolerance):
+            raise ValueError("price_tolerance must be finite")
         tolerance = max(float(price_tolerance), 0.0)
         order_ids = (
             set(orders)
             | set(fills)
+            | (set(ledger) if ledger is not None else set())
         )
 
         results = []
@@ -99,6 +103,32 @@ class ReconciliationEngine:
 
             order = orders.get(order_id)
             fill = fills.get(order_id)
+            leg = ledger.get(order_id) if ledger is not None else None
+            invalid = []
+            for name, record in (("order", order), ("fill", fill), ("ledger", leg)):
+                if record is None:
+                    continue
+                if record.order_id != order_id or not record.asset.strip():
+                    invalid.append(f"{name} identity mismatch or missing asset")
+                if not isfinite(record.quantity) or record.quantity <= 0:
+                    invalid.append(f"{name} quantity must be finite and positive")
+                if record.price is not None and not isfinite(record.price):
+                    invalid.append(f"{name} price must be finite")
+                if name == "fill" and record.price is None:
+                    invalid.append("fill price missing")
+            if invalid:
+                results.append(ReconciliationResult(
+                    order_id, ReconciliationStatus.UNKNOWN, 0.0, 0.0,
+                    "; ".join(invalid), ACTION_HALT,
+                ))
+                continue
+
+            if order is None and fill is None and leg is not None:
+                results.append(ReconciliationResult(
+                    order_id, ReconciliationStatus.LEDGER_MISMATCH, 0.0, leg.quantity,
+                    "ledger entry has neither an internal order nor an external fill", ACTION_HALT,
+                ))
+                continue
 
             if order is None:
                 results.append(
@@ -196,8 +226,7 @@ class ReconciliationEngine:
                     continue
                 if (
                     leg.price is not None
-                    and order.price is not None
-                    and _price_diverged(order.price, leg.price, tolerance)
+                    and _price_diverged(fill.price, leg.price, tolerance)
                 ):
                     results.append(
                         ReconciliationResult(
@@ -206,7 +235,7 @@ class ReconciliationEngine:
                             order.quantity,
                             leg.quantity,
                             f"ledger price mismatch: ledger {leg.price} vs "
-                            f"order {order.price} beyond tolerance {tolerance}",
+                            f"fill {fill.price} beyond tolerance {tolerance}",
                             ACTION_HALT,
                         )
                     )

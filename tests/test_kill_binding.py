@@ -182,7 +182,7 @@ def test_breaker_close_wrong_token_denied(monkeypatch, _isolated_session):
 
 
 @pytest.mark.parametrize("garbage", ["not-json{", "123", ""])
-def test_persisted_marker_corrupt_returns_none(_isolated_session, garbage):
+def test_persisted_marker_corrupt_halts(_isolated_session, garbage):
     import warnings
 
     from delta_os.safety import read_persisted_safety_mode
@@ -190,4 +190,4 @@ def test_persisted_marker_corrupt_returns_none(_isolated_session, garbage):
     _isolated_session.write_text(garbage, encoding="utf-8")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        assert read_persisted_safety_mode() is None  # corrupt -> None, no raise
+        assert read_persisted_safety_mode() == "HALTED"

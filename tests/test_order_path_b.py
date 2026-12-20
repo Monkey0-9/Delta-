@@ -27,7 +27,16 @@ def _intent(key, qty=Decimal("10")):
         quantity=qty,
         idempotency_key=key,
         authorized=True,
+        price_source="paper",
     )
+
+
+def _check(firewall, intent, **kwargs):
+    """Explicit simulated position/quote context for firewall unit scenarios."""
+    inputs = {"current_position": Decimal("0"), "ref_price": Decimal("100"),
+              "data_age_s": 0.0}
+    inputs.update(kwargs)
+    return firewall.check(intent, **inputs)
 
 
 _T0 = datetime(2026, 10, 1, 12, 0, 0, tzinfo=timezone.utc)
@@ -39,16 +48,16 @@ def test_firewall_duplicative_cap_refuses():
     from risk.limits.limits import RiskLimits
     fw = RiskFirewall(limits=RiskLimits(
         max_duplicative_orders=2, duplicative_window_s=60))
-    assert fw.check(_intent("dup-1"), symbol="SPY", now=_T0).verdict.name == "APPROVE"
-    assert fw.check(_intent("dup-2"), symbol="SPY", now=_T0).verdict.name == "APPROVE"
-    d = fw.check(_intent("dup-3"), symbol="SPY", now=_T0)
+    assert _check(fw, _intent("dup-1"), symbol="SPY", now=_T0).verdict.name == "APPROVE"
+    assert _check(fw, _intent("dup-2"), symbol="SPY", now=_T0).verdict.name == "APPROVE"
+    d = _check(fw, _intent("dup-3"), symbol="SPY", now=_T0)
     assert d.verdict.name == "BLOCK"
     assert "duplicative_order_breach" in d.reasons
     # Different symbol unaffected.
-    assert fw.check(_intent("dup-4"), symbol="QQQ", now=_T0).verdict.name == "APPROVE"
+    assert _check(fw, _intent("dup-4"), symbol="QQQ", now=_T0).verdict.name == "APPROVE"
     # Window expiry admits again.
     later = _T0 + timedelta(seconds=61)
-    assert fw.check(_intent("dup-5"), symbol="SPY", now=later).verdict.name == "APPROVE"
+    assert _check(fw, _intent("dup-5"), symbol="SPY", now=later).verdict.name == "APPROVE"
 
 
 # 1b. firewall: message rate ---------------------------------------------------
@@ -58,13 +67,13 @@ def test_firewall_message_rate_refuses():
     fw = RiskFirewall(limits=RiskLimits(max_messages_per_s=3))
     syms = ["A", "B", "C"]
     for i, s in enumerate(syms):
-        d = fw.check(_intent(f"rate-{i}"), symbol=s, now=_T0)
+        d = _check(fw, _intent(f"rate-{i}"), symbol=s, now=_T0)
         assert d.verdict.name == "APPROVE", d.reasons
-    d = fw.check(_intent("rate-3"), symbol="D", now=_T0)
+    d = _check(fw, _intent("rate-3"), symbol="D", now=_T0)
     assert d.verdict.name == "BLOCK"
     assert "message_rate_breach" in d.reasons
     # Next second admits again.
-    d2 = fw.check(_intent("rate-4"), symbol="D",
+    d2 = _check(fw, _intent("rate-4"), symbol="D",
                   now=_T0 + timedelta(seconds=1.1))
     assert d2.verdict.name == "APPROVE", d2.reasons
 
@@ -74,9 +83,9 @@ def test_firewall_seen_keys_survive_restart(tmp_path):
     from risk.firewall.firewall import RiskFirewall
     p = str(tmp_path / "sess" / "seen.keys")
     fw1 = RiskFirewall(seen_keys_path=p)
-    assert fw1.check(_intent("restart-1"), now=_T0).verdict.name == "APPROVE"
+    assert _check(fw1, _intent("restart-1"), now=_T0).verdict.name == "APPROVE"
     fw2 = RiskFirewall(seen_keys_path=p)  # fresh process, same file
-    d = fw2.check(_intent("restart-1"), now=_T0)
+    d = _check(fw2, _intent("restart-1"), now=_T0)
     assert d.verdict.name == "BLOCK"
     assert "duplicate_idempotency_key" in d.reasons
 
@@ -87,7 +96,7 @@ def test_firewall_corrupt_seen_keys_warn_and_fresh(tmp_path):
     p.write_bytes(b"\xff\xfe\x00not-utf8\x01")
     with pytest.warns(UserWarning):
         fw = RiskFirewall(seen_keys_path=str(p))
-    assert fw.check(_intent("fresh-after-corrupt"), now=_T0).verdict.name == "APPROVE"
+    assert _check(fw, _intent("fresh-after-corrupt"), now=_T0).verdict.name == "APPROVE"
 
 
 # 2. recon: price / asset / ledger ---------------------------------------------
@@ -359,9 +368,9 @@ def test_data_age_unknown_is_stale_not_fresh():
     (cand,) = pipe.convert_to_scan_candidates([sig], now)
     assert cand.data_age_s != 0.0  # UNKNOWN age, never 0.0-as-fresh
     fw = RiskFirewall()
-    d = fw.check(_intent("age-1"), data_age_s=cand.data_age_s, now=now)
+    d = _check(fw, _intent("age-1"), data_age_s=cand.data_age_s, now=now)
     assert d.verdict.name == "BLOCK"  # downstream TTL treats UNKNOWN as stale
-    assert "stale_market_data" in d.reasons
+    assert "missing_or_invalid_data_age" in d.reasons
 
 
 # 6b. paper refuses on persisted HALTED marker (CRITICAL fix 1) -------------------
@@ -395,13 +404,13 @@ def test_firewall_dup_none_vs_explicit_symbol_split():
     from risk.limits.limits import RiskLimits
     fw = RiskFirewall(limits=RiskLimits(
         max_duplicative_orders=1, duplicative_window_s=60))
-    assert fw.check(_intent("split-1"), now=_T0).verdict.name == "APPROVE"
+    assert _check(fw, _intent("split-1"), now=_T0).verdict.name == "APPROVE"
     # Same instrument would breach without the override, but an explicit
     # symbol buckets separately by design (documented override).
-    d = fw.check(_intent("split-2"), symbol="SPY", now=_T0)
+    d = _check(fw, _intent("split-2"), symbol="SPY", now=_T0)
     assert d.verdict.name == "APPROVE", d.reasons
     # And the explicit-symbol bucket now refuses its own repeat.
-    d2 = fw.check(_intent("split-3"), symbol="SPY", now=_T0)
+    d2 = _check(fw, _intent("split-3"), symbol="SPY", now=_T0)
     assert d2.verdict.name == "BLOCK"
     assert "duplicative_order_breach" in d2.reasons
 
@@ -413,10 +422,10 @@ def test_firewall_backdated_now_no_false_breach():
     fw = RiskFirewall(limits=RiskLimits(
         max_messages_per_s=1, max_duplicative_orders=1,
         duplicative_window_s=60))
-    assert fw.check(_intent("back-1"), symbol="SPY", now=_T0).verdict.name == "APPROVE"
+    assert _check(fw, _intent("back-1"), symbol="SPY", now=_T0).verdict.name == "APPROVE"
     # Clock jumps backward: prior events have dt < 0, evicted, never counted.
     earlier = _T0 - timedelta(seconds=30)
-    d = fw.check(_intent("back-2"), symbol="SPY", now=earlier)
+    d = _check(fw, _intent("back-2"), symbol="SPY", now=earlier)
     assert "message_rate_breach" not in d.reasons
     assert "duplicative_order_breach" not in d.reasons
 
@@ -426,13 +435,13 @@ def test_firewall_seen_keys_discard_roundtrip(tmp_path):
     from risk.firewall.firewall import RiskFirewall
     p = str(tmp_path / "seen.keys")
     fw1 = RiskFirewall(seen_keys_path=p)
-    assert fw1.check(_intent("disc-1"), now=_T0).verdict.name == "APPROVE"
-    assert fw1.check(_intent("disc-2"), now=_T0).verdict.name == "APPROVE"
+    assert _check(fw1, _intent("disc-1"), now=_T0).verdict.name == "APPROVE"
+    assert _check(fw1, _intent("disc-2"), now=_T0).verdict.name == "APPROVE"
     fw1._seen_keys.discard("disc-1")
     fw2 = RiskFirewall(seen_keys_path=p)  # reload from disk
     assert "disc-1" not in fw2._seen_keys
     assert "disc-2" in fw2._seen_keys
-    assert fw2.check(_intent("disc-1"), now=_T0).verdict.name == "APPROVE"
+    assert _check(fw2, _intent("disc-1"), now=_T0).verdict.name == "APPROVE"
 
 
 # 2b. recon: zero expected price ------------------------------------------------------

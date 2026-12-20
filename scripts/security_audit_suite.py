@@ -36,7 +36,7 @@ def scan_secrets(root: Path) -> tuple[int, list[str]]:
     for p in root.rglob("*"):
         if not p.is_file():
             continue
-        if any(part in p.parts for part in (".git", ".venv", "target", "__pycache__", "node_modules", ".pytest_cache")):
+        if any(part.startswith(".venv") or part in (".git", "target", "__pycache__", "node_modules", ".pytest_cache") for part in p.parts):
             continue
         if p.suffix not in (".py", ".rs", ".yaml", ".yml", ".toml", ".json"):
             continue

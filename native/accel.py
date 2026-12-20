@@ -239,10 +239,10 @@ def roll_mean_std_pandas(x: np.ndarray, w: int, minp: int | None = None,
     if minp is None:
         minp = w
     mask = ~np.isnan(x)
-    # Shift-K one-pass (K = global mean): kills catastrophic cancellation in
-    # s2 - s^2/cnt so z-scored features match pandas/Bottleneck to ~1e-12.
+    # A fixed causal origin avoids cancellation without allowing future
+    # samples to change the rounding of previously computed features.
     good = x[mask]
-    K = float(good.mean()) if len(good) else 0.0
+    K = float(good[0]) if len(good) else 0.0
     v = np.where(mask, x - K, 0.0)
     cs = np.cumsum(np.insert(v, 0, 0.0))
     cs2 = np.cumsum(np.insert(v * v, 0, 0.0))

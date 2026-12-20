@@ -1472,12 +1472,16 @@ class Terminal:
 
         # Force override authentication check (default-deny unverified operators)
         # Validate privileged --force authorization BEFORE any market-data I/O.
+        from security.authorization import Permission, Role, normalize_role, role_can
+        from delta_os.safety import _tokens_match
+
+        verified_token = kw.get("unlock-token") or kw.get("token") or os.environ.get("DELTA_FORCE_TOKEN")
+        expected_token = os.environ.get("DELTA_UNLOCK_TOKEN", "")
+        token_verified = bool(expected_token and verified_token and _tokens_match(verified_token, expected_token))
+
         is_force_authenticated = False
         if "force" in kw:
-            token_val = kw.get("unlock-token") or kw.get("token") or os.environ.get("DELTA_FORCE_TOKEN")
-            expected = os.environ.get("DELTA_UNLOCK_TOKEN", "")
-            from delta_os.safety import _tokens_match
-            if expected and token_val and _tokens_match(token_val, expected):
+            if token_verified:
                 is_force_authenticated = True
                 self.safety.compliance.append("force_override", {
                     "symbol": sym, "side": side, "qty": qty, "auth": "TOKEN_VERIFIED",
@@ -1485,6 +1489,28 @@ class Terminal:
                 })
             else:
                 raise SafetyError("Force override refused: unverified identity. Verified DELTA_UNLOCK_TOKEN required.")
+
+        if token_verified:
+            operator_role = Role.RISK_OFFICER
+            operator_id = "authenticated-risk-officer"
+        elif kw.get("role"):
+            req_role = normalize_role(kw["role"])
+            if req_role in (Role.RISK_OFFICER, Role.OPERATOR, Role.ADMIN) and self.broker_name != "paper":
+                raise SafetyError(f"Role escalation to {req_role.value} refused: verified DELTA_UNLOCK_TOKEN required.")
+            operator_role = req_role or Role.QUANT
+            operator_id = f"role-{operator_role.value}"
+        elif self.broker_name == "paper":
+            operator_role = Role.RISK_OFFICER
+            operator_id = "paper-operator"
+        else:
+            operator_role = Role.QUANT
+            operator_id = "quant-operator"
+
+        if kw.get("yes") and not role_can(operator_role, Permission.SUBMIT_ORDER):
+            raise SafetyError(
+                f"Gateway refusal: unauthorized_role (role '{operator_role.value}' denied "
+                f"for order submit on [{self.broker_name}]; verified DELTA_UNLOCK_TOKEN required)."
+            )
 
         qf = self.data.quote(sym)
         self.safety.check_fresh(qf.provenance)  # stale/synth refused
@@ -1704,7 +1730,6 @@ class Terminal:
         cur = self.router.current()
         from core.oms.gateway import OrderGateway
         from core.domain.order import Order, OrderSide, OrderType
-        from security.authorization import Role, normalize_role
 
         from core.paths import delta_path as _delta_path
         _gw_persist = _delta_path("oms", "gateway_intents.sqlite3") if os.environ.get("DELTA_HOME") else None
@@ -1712,28 +1737,6 @@ class Terminal:
             "_order_gateway",
             OrderGateway(firewall=fw, require_role=True, persist_path=_gw_persist),
         )
-
-        verified_token = kw.get("unlock-token") or kw.get("token") or os.environ.get("DELTA_FORCE_TOKEN")
-        expected_token = os.environ.get("DELTA_UNLOCK_TOKEN", "")
-        from delta_os.safety import _tokens_match
-
-        if expected_token and verified_token and _tokens_match(verified_token, expected_token):
-            operator_role = Role.RISK_OFFICER
-            operator_id = "authenticated-risk-officer"
-        elif kw.get("role"):
-            req_role = normalize_role(kw["role"])
-            if req_role in (Role.RISK_OFFICER, Role.OPERATOR, Role.ADMIN) and self.broker_name != "paper":
-                if not (expected_token and verified_token and _tokens_match(verified_token, expected_token)):
-                    fw._seen_keys.discard(idem)
-                    raise SafetyError(f"Role escalation to {req_role.value} refused: verified DELTA_UNLOCK_TOKEN required.")
-            operator_role = req_role or Role.QUANT
-            operator_id = f"role-{operator_role.value}"
-        elif self.broker_name == "paper":
-            operator_role = Role.RISK_OFFICER
-            operator_id = "paper-operator"
-        else:
-            operator_role = Role.QUANT
-            operator_id = "quant-operator"
 
         order_side = OrderSide.BUY if side == "buy" else OrderSide.SELL
         order_type = OrderType.LIMIT if limit else OrderType.MARKET
@@ -1825,7 +1828,7 @@ class Terminal:
             "order_id": oid_str,
             "actor": operator_id,
             "role": operator_role.value if hasattr(operator_role, "value") else str(operator_role),
-            "auth_method": "TOKEN_VERIFIED" if (expected_token and verified_token and _tokens_match(verified_token, expected_token)) else "UNAUTHENTICATED",
+            "auth_method": "TOKEN_VERIFIED" if token_verified else "UNAUTHENTICATED",
         })
         self.safety.compliance.append("order", {
             "order_id": oid_str,
@@ -2038,10 +2041,13 @@ class Terminal:
                 "  " + "-" * 95,
             ]
             for name, m in rep.models.items():
+                def measured(value, spec):
+                    return "UNAVAILABLE" if value is None else format(value, spec)
                 lines.append(
                     f"  {m.model_name:<30} {m.model_type:<8} {m.latency_p50_us:<10.1f} "
-                    f"{m.factuality_score:<11.2%} {m.hallucination_rate:<8.2%} {m.prompt_injection_resistance:<10.2%} "
-                    f"{m.ram_mb:<8.1f} ${m.cost_per_1k_queries_usd:<6.2f}"
+                    f"{measured(m.factuality_score, '.2%'):<11} {measured(m.hallucination_rate, '.2%'):<11} {m.prompt_injection_resistance:<10.2%} "
+                    f"{measured(m.ram_mb, '.1f'):<11} {measured(m.cost_per_1k_queries_usd, '.2f'):<11} "
+                    f"[{m.provenance_badge}] {m.unavailable_reason}"
                 )
             return "\n".join(lines)
 

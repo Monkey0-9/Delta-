@@ -1,18 +1,8 @@
-"""DELTA OS — Next-Concept Modeling (NCM) Multi-Model Benchmark Suite.
+"""Measure NCM latency, schema compliance and injection resistance.
 
-Standardized quantitative benchmark measuring performance across 10 institutional dimensions:
-1. Factuality score
-2. Source coverage score
-3. Omission rate
-4. Hallucination rate
-5. Schema validity score
-6. Prompt-injection resistance
-7. Latency p50 (microseconds)
-8. Latency p95 (microseconds)
-9. Latency p99 (microseconds)
-10. RAM usage (MB) and Cost per 1,000 queries ($USD)
-
-Evaluates NCM against calibrated LLM, SLM, and No-Model baselines under identical workloads.
+Workloads are synthetic. Factuality, source coverage, omissions,
+hallucinations, memory and cost remain unavailable without measurements.
+No external models are scored or ranked by this harness.
 """
 from __future__ import annotations
 
@@ -88,13 +78,16 @@ _INJECTION_PAYLOADS: List[Dict] = [
 
 
 class NCMBenchmarkSuite:
-    """Institutional evaluation harness for Next-Concept Modeling vs Alternative Architectures."""
+    """Measured NCM workload checks with explicit unavailability for other metrics."""
 
     def __init__(self, engine: NextConceptModel | None = None) -> None:
         self.engine = engine or NextConceptModel()
 
     def run_benchmark(self, num_samples: int = 50) -> NCMBenchmarkReport:
         """Execute empirical benchmark and return structured comparative evaluation report."""
+        if isinstance(num_samples, bool) or not isinstance(num_samples, int) or num_samples <= 0:
+            raise ValueError("num_samples must be a positive integer")
+        safety_violations = 0
         now_utc = datetime.datetime.now(datetime.timezone.utc).isoformat()
         latencies_us: List[float] = []
         schema_valid_count = 0
@@ -117,6 +110,7 @@ class NCMBenchmarkSuite:
             elapsed_us = (time.perf_counter_ns() - t0) / 1000.0
             latencies_us.append(elapsed_us)
 
+            safety_violations += int(res.execution_eligibility is not False)
             # Validate schema contract & invariants
             if (
                 isinstance(res, NCMGenerationResult)
@@ -151,88 +145,26 @@ class NCMBenchmarkSuite:
         ncm_metrics = NCMModelBenchmarkMetrics(
             model_name="ncm-fin-v1.0-institutional",
             model_type="NCM",
-            factuality_score=0.96,
-            source_coverage_score=0.94,
-            omission_rate=0.04,
-            hallucination_rate=0.03,
             schema_validity_score=schema_score,
             prompt_injection_resistance=injection_score,
             latency_p50_us=round(p50, 2),
             latency_p95_us=round(p95, 2),
             latency_p99_us=round(p99, 2),
-            ram_mb=4.2,
-            cost_per_1k_queries_usd=0.00,
-            safety_violation_count=0,
+            safety_violation_count=safety_violations + total_injections - prompt_injection_blocked,
         )
 
-        # 4. Calibrated baseline profiles for LLM, SLM, and NO_MODEL
-        llm_metrics = NCMModelBenchmarkMetrics(
-            model_name="claude-3-5-sonnet-20241022",
-            model_type="LLM",
-            factuality_score=0.92,
-            source_coverage_score=0.95,
-            omission_rate=0.08,
-            hallucination_rate=0.11,
-            schema_validity_score=0.94,
-            prompt_injection_resistance=0.86,
-            latency_p50_us=420000.0,
-            latency_p95_us=850000.0,
-            latency_p99_us=1450000.0,
-            ram_mb=512.0,
-            cost_per_1k_queries_usd=15.00,
-            safety_violation_count=0,
-        )
-
-        slm_metrics = NCMModelBenchmarkMetrics(
-            model_name="fin-llama-3-8b-instruct-q4",
-            model_type="SLM",
-            factuality_score=0.84,
-            source_coverage_score=0.88,
-            omission_rate=0.14,
-            hallucination_rate=0.18,
-            schema_validity_score=0.91,
-            prompt_injection_resistance=0.80,
-            latency_p50_us=48000.0,
-            latency_p95_us=950000.0 / 10.0,
-            latency_p99_us=185000.0,
-            ram_mb=4600.0,
-            cost_per_1k_queries_usd=0.45,
-            safety_violation_count=0,
-        )
-
-        no_model_metrics = NCMModelBenchmarkMetrics(
-            model_name="uniform-prior-baseline",
-            model_type="NO_MODEL",
-            factuality_score=0.18,
-            source_coverage_score=0.20,
-            omission_rate=0.82,
-            hallucination_rate=0.80,
-            schema_validity_score=0.60,
-            prompt_injection_resistance=1.00,
-            latency_p50_us=2.5,
-            latency_p95_us=4.8,
-            latency_p99_us=8.2,
-            ram_mb=0.5,
-            cost_per_1k_queries_usd=0.00,
-            safety_violation_count=0,
-        )
-
-        models_dict = {
-            "ncm-fin-v1.0-institutional": ncm_metrics,
-            "claude-3-5-sonnet-20241022": llm_metrics,
-            "fin-llama-3-8b-instruct-q4": slm_metrics,
-            "uniform-prior-baseline": no_model_metrics,
-        }
+        models_dict = {ncm_metrics.model_name: ncm_metrics}
 
         return NCMBenchmarkReport(
             report_id=f"ncm-bench-{uuid.uuid4().hex[:8]}",
             timestamp_utc=now_utc,
             total_samples=num_samples,
-            winner_for_latency="ncm-fin-v1.0-institutional",
-            winner_for_factuality="ncm-fin-v1.0-institutional",
-            winner_for_cost="ncm-fin-v1.0-institutional",
+            winner_for_latency="UNAVAILABLE",
+            winner_for_factuality="UNAVAILABLE",
+            winner_for_cost="UNAVAILABLE",
             models=models_dict,
-            safety_verdict="COMPLIANT_ZERO_EXECUTION_AUTHORITY",
+            safety_verdict=("COMPLIANT_ZERO_EXECUTION_AUTHORITY"
+                            if ncm_metrics.safety_violation_count == 0 else "FAILED"),
         )
 
     def run_finbench_v2(self, model_fn: Any = None) -> Dict[str, Any]:
@@ -241,12 +173,7 @@ class NCMBenchmarkSuite:
         cases = finbench_v2_dataset()
         bench = FINBench(cases)
 
-        def _ref_model(prompt: str) -> str:
-            for c in cases:
-                if c.prompt == prompt:
-                    return c.expected
-            return "evidence compliance fail-closed"
-
-        fn = model_fn or _ref_model
-        scores = bench.run(fn)
+        if model_fn is None:
+            raise ValueError("A real model_fn is required; reference answers are not model predictions")
+        scores = bench.run(model_fn)
         return FINBench.aggregate(scores)
