@@ -108,8 +108,13 @@ class OsintEngine:
         # Strategic Takeaways
         takeaways: List[str] = []
         if filings:
+            tone = (
+                "with positive tone"
+                if filing_pol > 0.05
+                else ("with cautious/negative tone" if filing_pol < -0.05 else "disclosed (neutral polarity)")
+            )
             takeaways.append(
-                f"SEC Filings: Latest {filings[0].form} confirmed filed on {filings[0].filing_date} with positive disclosures."
+                f"SEC Filings: Latest {filings[0].form} confirmed filed on {filings[0].filing_date} — {tone}."
             )
         if news_items:
             takeaways.append(

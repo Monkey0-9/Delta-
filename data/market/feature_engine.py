@@ -426,25 +426,45 @@ class FeatureEngine:
         feature: pd.Series,
         lower: float = 0.01,
         upper: float = 0.99,
+        window: Optional[int] = None,
     ) -> pd.Series:
-        """Winsorize feature to handle outliers"""
-        lower_bound = feature.quantile(lower)
-        upper_bound = feature.quantile(upper)
-        
+        """Causally winsorize feature using expanding (or rolling) historical quantiles."""
+        if window is not None and window > 1:
+            lower_bound = feature.rolling(window, min_periods=min(20, window)).quantile(lower)
+            upper_bound = feature.rolling(window, min_periods=min(20, window)).quantile(upper)
+        else:
+            lower_bound = feature.expanding(min_periods=1).quantile(lower)
+            upper_bound = feature.expanding(min_periods=1).quantile(upper)
         return feature.clip(lower=lower_bound, upper=upper_bound)
-    
+
     def normalize_feature(
         self,
         feature: pd.Series,
         method: str = "zscore",
+        window: Optional[int] = None,
     ) -> pd.Series:
-        """Normalize feature using specified method"""
+        """Causally normalize feature using expanding (or rolling) statistics."""
         if method == "zscore":
-            return (feature - feature.mean()) / feature.std()
+            if window is not None and window > 1:
+                mu = feature.rolling(window, min_periods=min(20, window)).mean()
+                sd = feature.rolling(window, min_periods=min(20, window)).std().replace(0.0, np.nan)
+            else:
+                mu = feature.expanding(min_periods=2).mean()
+                sd = feature.expanding(min_periods=2).std().replace(0.0, np.nan)
+            return ((feature - mu) / sd).fillna(0.0)
         elif method == "minmax":
-            return (feature - feature.min()) / (feature.max() - feature.min())
+            if window is not None and window > 1:
+                lo = feature.rolling(window, min_periods=min(20, window)).min()
+                hi = feature.rolling(window, min_periods=min(20, window)).max()
+            else:
+                lo = feature.expanding(min_periods=1).min()
+                hi = feature.expanding(min_periods=1).max()
+            denom = (hi - lo).replace(0.0, np.nan)
+            return ((feature - lo) / denom).fillna(0.0)
         elif method == "rank":
-            return feature.rank(pct=True)
+            if window is not None and window > 1:
+                return feature.rolling(window, min_periods=1).rank(pct=True)
+            return feature.expanding(min_periods=1).rank(pct=True)
         else:
             raise ValueError(f"Unknown normalization method: {method}")
     

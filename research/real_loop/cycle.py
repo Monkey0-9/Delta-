@@ -199,18 +199,21 @@ def run_full_cycle(question: str, symbols: list[str], horizon: str = "week",
         is_bt = B.backtest_symbol(b.frame.iloc[:mid], feats[s].iloc[:mid], fwd_days=fwd)
         oos_bt = B.backtest_symbol(b.frame.iloc[mid:], feats[s].iloc[mid:], fwd_days=fwd)
         bt = B.BacktestResult(s, bt.gross_return, bt.net_return, bt.cost_bps, bt.turnover,
-                              bt.max_drawdown, bt.sharpe, bt.fill_rate, bt.n_trades)
+                              bt.max_drawdown, bt.sharpe, bt.fill_rate, bt.n_trades,
+                              bt.adversarial)
         object.__setattr__  # noqa (frozen dataclass already built with symbol)
         bts[s] = bt
         G.append_memory("experiment", {"symbol": s, "is_net": is_bt.net_return,
                                        "oos_net": oos_bt.net_return, "sharpe": bt.sharpe})
     obs.event("backtest", f"{len(bts)} backtests", costs=B.COST_VERSION)
 
-    # 8-9. portfolio + risk
+    # 8-9. portfolio + risk (daily returns scaled to 5d horizon covariance)
     er_hint = {a.symbol: a.expected_return for a in alphas}
+    daily_rets = pd.DataFrame({s: b.frame["close"].astype(float).pct_change().fillna(0)
+                               for s, b in bars.items()}).dropna()
     rets = pd.DataFrame({s: b.frame["close"].astype(float).pct_change(5).shift(-5).fillna(0)
                          for s, b in bars.items()}).dropna()
-    cov = rets.tail(120).cov() * 5 if len(rets) >= 30 else pd.DataFrame(
+    cov = daily_rets.tail(120).cov() * 5 if len(daily_rets) >= 30 else pd.DataFrame(
         0.0004, index=list(bars), columns=list(bars))
     tgt = PR.optimize(er_hint, cov, max_weight=0.25, allow_cash_residual=True)
     risk = PR.evaluate_risk(tgt.weights, rets.tail(252) if len(rets) else rets)

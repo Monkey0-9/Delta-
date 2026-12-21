@@ -531,23 +531,10 @@ class StatisticalValidator:
         benchmark_returns: pd.Series,
         n_permutations: int = 1000,
     ) -> float:
-        """White's Reality Check p-value"""
-        # Calculate actual Sharpe ratio
-        actual_sr = returns.mean() / returns.std() * np.sqrt(252)
-        
-        # Permutation test
-        null_sr_distribution = []
-        
-        for _ in range(n_permutations):
-            # Randomly shuffle returns
-            shuffled = np.random.permutation(returns)
-            shuffled_sr = shuffled.mean() / shuffled.std() * np.sqrt(252)
-            null_sr_distribution.append(shuffled_sr)
-        
-        # Calculate p-value
-        p_value = (np.sum(null_sr_distribution >= actual_sr) + 1) / (n_permutations + 1)
-        
-        return p_value
+        """White's Reality Check p-value via stationary bootstrap on d = r - bench."""
+        from quant.validation.robust import reality_check_pvalue
+
+        return reality_check_pvalue(returns, benchmark_returns, n_boot=n_permutations)
 
 
 class RealisticBacktester:
@@ -781,11 +768,11 @@ class RealisticBacktester:
                             if hasattr(date, "to_pydatetime") else date,
                         )
         
-        # Calculate performance metrics
-        returns = pd.Series(portfolio_values).pct_change().dropna()
+        # Calculate performance metrics with DatetimeIndex preserved for alignment
+        returns = pd.Series(portfolio_values, index=timestamps).pct_change().dropna()
         
         total_return = (portfolio_values[-1] / portfolio_values[0]) - 1
-        annualized_return = (1 + total_return) ** (252 / len(returns)) - 1
+        annualized_return = ((1 + total_return) ** (252 / len(returns)) - 1) if len(returns) > 0 else 0.0
         volatility = returns.std() * np.sqrt(252)
         sharpe_ratio = annualized_return / volatility if volatility > 0 else 0
         
@@ -862,8 +849,10 @@ class RealisticBacktester:
             white_pvalue = float("nan")
         
         # Information coefficient
-        if 'signal' in signals.columns:
-            ic = signals['signal'].corr(returns)
+        if 'signal' in signals.columns and len(returns) > 0:
+            aligned_signal = signals['signal'].reindex(returns.index)
+            ic_val = float(aligned_signal.corr(returns))
+            ic = ic_val if np.isfinite(ic_val) else 0.0
         else:
             ic = 0.0
         

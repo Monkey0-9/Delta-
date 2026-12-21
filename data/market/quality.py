@@ -6,7 +6,7 @@ and consistency before use in research and trading.
 
 from __future__ import annotations
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List, Optional, Tuple
@@ -312,12 +312,13 @@ class DataQualityChecker:
     
     def _check_duplicate_timestamps(self, df: pd.DataFrame) -> Optional[QualityCheck]:
         """Check for duplicate timestamps"""
-        if df.index.name != 'timestamp' and 'timestamp' not in df.columns:
+        if df.index.name == 'timestamp':
+            duplicates = df.index.duplicated(keep=False)
+        elif 'timestamp' in df.columns:
+            duplicates = df.duplicated(subset=['timestamp'], keep=False)
+        else:
             return None
-        
-        timestamp_col = df.index.name if df.index.name == 'timestamp' else 'timestamp'
-        duplicates = df.duplicated(subset=[timestamp_col], keep=False)
-        affected_rows = duplicates.sum()
+        affected_rows = int(duplicates.sum())
         
         if affected_rows == 0:
             return None
@@ -336,11 +337,12 @@ class DataQualityChecker:
         if not hasattr(df.index, 'max'):
             return None
         
-        latest_date = df.index.max()
-        current_date = datetime.now()
-        
-        if isinstance(latest_date, str):
-            latest_date = pd.to_datetime(latest_date)
+        latest_date = pd.to_datetime(df.index.max())
+        current_date = datetime.now(timezone.utc)
+        if latest_date.tzinfo is None:
+            latest_date = latest_date.replace(tzinfo=timezone.utc)
+        else:
+            latest_date = latest_date.tz_convert(timezone.utc)
         
         time_diff = current_date - latest_date
         
@@ -467,14 +469,14 @@ class DataQualityChecker:
         for check in report.checks:
             if check.issue_type == QualityIssue.DUPLICATE_TIMESTAMPS:
                 # Remove duplicates, keep last
-                timestamp_col = df_clean.index.name if df_clean.index.name == 'timestamp' else 'timestamp'
-                df_clean = df_clean.drop_duplicates(subset=[timestamp_col], keep='last')
+                if df_clean.index.name == 'timestamp':
+                    df_clean = df_clean[~df_clean.index.duplicated(keep='last')]
+                elif 'timestamp' in df_clean.columns:
+                    df_clean = df_clean.drop_duplicates(subset=['timestamp'], keep='last')
             
             elif check.issue_type == QualityIssue.MISSING_VALUES:
-                # Forward fill missing values
-                df_clean = df_clean.fillna(method='ffill')
-                # If still missing, backward fill
-                df_clean = df_clean.fillna(method='bfill')
+                # Causal forward fill only (never bfill, which introduces lookahead bias)
+                df_clean = df_clean.ffill()
             
             elif check.issue_type == QualityIssue.INCONSISTENT_OHLC:
                 # Fix OHLC consistency

@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import traceback
+from dataclasses import replace as _dc_replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -33,13 +34,21 @@ from delta_os.repl import Terminal, _load_session, _save_session
 from core.canonical_pipeline import CanonicalInstitutionalPipeline, OrderSide
 
 
+_SESSION_TOKENS: dict[str, datetime] = {}
+_SESSION_LOCK = threading.Lock()
+
+
 class DeltaBridge:
     def __init__(self) -> None:
         self.term = Terminal()
         # initial_cash=0.0 explicitly overrides the pipeline's 1_000_000 default.
         # That default is preserved for test-suite compatibility only.
         # In the production bridge, cash is populated by the live broker/session ledger.
-        self.pipeline = CanonicalInstitutionalPipeline(initial_cash=0.0, venue="XNYS")
+        self.pipeline = CanonicalInstitutionalPipeline(
+            initial_cash=0.0,
+            venue="XNYS",
+            kill_board=self.term.safety.kill,
+        )
         try:
             _load_session(self.term)
         except Exception:
@@ -146,7 +155,7 @@ class DeltaBridge:
         except Exception:
             native_active = False
 
-        # Working / filled orders from pipeline
+        # Working / filled orders from pipeline + active paper/broker ledger
         orders_payload = [
             {
                 "id": o.order_id,
@@ -160,6 +169,22 @@ class DeltaBridge:
             }
             for o in self.pipeline.orders.values()
         ]
+        seen_ids = {o["id"] for o in orders_payload}
+        ledger_orders = getattr(ledger, "orders", None) if ledger is not None else None
+        if isinstance(ledger_orders, dict):
+            for oid, lo in ledger_orders.items():
+                if oid in seen_ids:
+                    continue
+                orders_payload.append({
+                    "id": str(getattr(lo, "order_id", oid)),
+                    "symbol": str(getattr(lo, "symbol", "")),
+                    "side": str(getattr(lo, "side", "")),
+                    "qty": float(getattr(lo, "quantity", getattr(lo, "qty", 0.0))),
+                    "price": float(getattr(lo, "avg_price", getattr(lo, "price", 0.0)) or 0.0),
+                    "order_type": str(getattr(lo, "order_type", "MARKET")),
+                    "status": str(getattr(lo, "status", "UNKNOWN")),
+                    "timestamp": str(getattr(lo, "created_at", now.strftime("%H:%M:%S"))),
+                })
 
         alerts_list = list(risk_m.alerts)
         if not is_halted and not alerts_list:
@@ -486,6 +511,8 @@ class DeltaBridge:
             return {"status": "FAILED", "message": f"kill failed: {exc}",
                     "safety_mode": getattr(self.term.safety, "mode", "UNKNOWN")}
         halted = str(getattr(self.term.safety, "mode", "")).upper() == "HALTED"
+        if halted:
+            self.pipeline.kill_switch_halted = True
         return {
             "status": "HALTED" if halted else "FAILED",
             "message": out if halted else f"kill not confirmed by enforcer: {out}",
@@ -541,6 +568,7 @@ class DeltaBridge:
                 "message": out_str,
                 "safety_mode": self.term.safety.mode,
             }
+        self.pipeline.kill_switch_halted = False
         return {
             "status": "UNLOCKED",
             "message": out,
@@ -576,13 +604,20 @@ class DeltaBridge:
                 cancelled = bool(res.get("cancelled", False))
                 status = res.get("status", "CANCELLED" if cancelled else "NOT_FOUND")
 
-            # 2. Pipeline orders
+            # 2. Pipeline orders (CanonicalOrder is frozen; use dataclasses.replace)
             if hasattr(self.pipeline, "orders") and order_id in self.pipeline.orders:
-                from core.domain.order import OrderStatus
+                from core.canonical_pipeline import CanonicalOrderStatus
                 o = self.pipeline.orders[order_id]
-                o.status = OrderStatus.CANCELLED
-                cancelled = True
-                status = "CANCELLED"
+                if o.status not in (
+                    CanonicalOrderStatus.FILLED,
+                    CanonicalOrderStatus.CANCELLED,
+                    CanonicalOrderStatus.REJECTED,
+                ):
+                    self.pipeline.orders[order_id] = _dc_replace(
+                        o, status=CanonicalOrderStatus.CANCELLED
+                    )
+                    cancelled = True
+                    status = "CANCELLED"
 
             try:
                 self.term.safety.compliance.append("cancel", {
@@ -609,10 +644,16 @@ class DeltaBridge:
                 r = cur.cancel_all()
                 n = int(r.get("cancelled", 0) if isinstance(r, dict) else 0)
             if hasattr(self.pipeline, "orders"):
-                from core.domain.order import OrderStatus
-                for o in self.pipeline.orders.values():
-                    if getattr(o, "status", None) not in (OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.REJECTED):
-                        o.status = OrderStatus.CANCELLED
+                from core.canonical_pipeline import CanonicalOrderStatus
+                for oid, o in list(self.pipeline.orders.items()):
+                    if getattr(o, "status", None) not in (
+                        CanonicalOrderStatus.FILLED,
+                        CanonicalOrderStatus.CANCELLED,
+                        CanonicalOrderStatus.REJECTED,
+                    ):
+                        self.pipeline.orders[oid] = _dc_replace(
+                            o, status=CanonicalOrderStatus.CANCELLED
+                        )
                         n += 1
             return {
                 "status": "CANCELLED",
@@ -821,15 +862,37 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
 
     cors: str = ""
 
+    def _allowed_origins(self) -> list[str]:
+        cors_attr = getattr(self, "cors", None)
+        allowed_str = os.environ.get("DELTA_ALLOWED_ORIGINS") or (
+            cors_attr if cors_attr and cors_attr != "*" else "http://127.0.0.1:*,http://localhost:*"
+        )
+        return [a.strip() for a in allowed_str.split(",") if a.strip() and a.strip() != "*"]
+
+    @staticmethod
+    def _origin_matches(origin: str, pattern: str) -> bool:
+        if origin == pattern:
+            return True
+        if pattern.endswith(":*"):
+            prefix = pattern[:-1]  # e.g. "http://127.0.0.1:"
+            if origin.startswith(prefix):
+                port_part = origin[len(prefix):]
+                return port_part.isdigit()
+        return False
+
+    def _is_origin_allowed(self, origin: str) -> bool:
+        if not origin:
+            return True
+        return any(self._origin_matches(origin, pat) for pat in self._allowed_origins())
+
     def _get_cors_origin(self) -> str:
         # P0-C: Eliminate wildcard CORS (*) to prevent drive-by RPC exploitation from malicious web origins.
         origin = self.headers.get("Origin", "")
-        cors_attr = getattr(self, "cors", None)
-        allowed_str = os.environ.get("DELTA_ALLOWED_ORIGINS") or (cors_attr if cors_attr and cors_attr != "*" else "http://127.0.0.1,http://localhost")
-        allowed = [a.strip() for a in allowed_str.split(",") if a.strip()]
-        if origin and (origin in allowed or "*" in allowed):
+        allowed = self._allowed_origins()
+        if origin and self._is_origin_allowed(origin):
             return origin
-        return allowed[0] if allowed else "http://127.0.0.1"
+        first = allowed[0] if allowed else "http://127.0.0.1"
+        return first[:-2] if first.endswith(":*") else first
 
     def _send_cors_headers(self) -> None:
         self.send_header("Access-Control-Allow-Origin", self._get_cors_origin())
@@ -921,10 +984,18 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
                 pass
             ok, reason = PairingTokenRegistry.redeem_token(token)
             status_code = 200 if ok else (403 if "ALREADY" in reason or "EXPIRED" in reason else 401)
+            session_token = None
+            if ok:
+                session_token = secrets.token_urlsafe(32)
+                with _SESSION_LOCK:
+                    _SESSION_TOKENS[session_token] = datetime.fromtimestamp(
+                        datetime.now(timezone.utc).timestamp() + 3600.0, tz=timezone.utc
+                    )
             resp = {
                 "paired": ok,
                 "status": "AUTHENTICATED" if ok else "REJECTED",
                 "reason": reason,
+                "session_token": session_token,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
             body = json.dumps(resp).encode("utf-8")
@@ -937,6 +1008,38 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
             return
 
         if path == "/rpc":
+            origin = self.headers.get("Origin", "")
+            if origin and not self._is_origin_allowed(origin):
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32001, "message": "Forbidden: disallowed Origin header"},
+                }
+                body = json.dumps(err_resp).encode("utf-8")
+                self.send_response(403)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if ctype and ctype != "application/json":
+                err_resp = {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32600, "message": "Unsupported Media Type: Content-Type must be application/json"},
+                }
+                body = json.dumps(err_resp).encode("utf-8")
+                self.send_response(415)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
+
             req_id = None
             try:
                 payload = json.loads(post_body.decode("utf-8"))
@@ -1002,9 +1105,17 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
                     if expected_token and _tokens_match(auth_token, expected_token):
                         auth_ok = True
                     elif auth_token:
-                        paired, _ = PairingTokenRegistry.redeem_token(auth_token)
-                        if paired:
-                            auth_ok = True
+                        with _SESSION_LOCK:
+                            exp_dt = _SESSION_TOKENS.get(auth_token)
+                            if exp_dt is not None:
+                                if datetime.now(timezone.utc) <= exp_dt:
+                                    auth_ok = True
+                                else:
+                                    _SESSION_TOKENS.pop(auth_token, None)
+                        if not auth_ok:
+                            paired, _ = PairingTokenRegistry.redeem_token(auth_token)
+                            if paired:
+                                auth_ok = True
 
                     if not auth_ok:
                         try:
@@ -1150,10 +1261,19 @@ def is_bridge_daemon_running() -> tuple[bool, int | None]:
     if not pid_file.exists():
         return False, None
     try:
+        import psutil
         pid = int(pid_file.read_text(encoding="utf-8").strip())
-        os.kill(pid, 0)
+        # os.kill(pid, 0) can terminate processes on Windows; use read-only psutil probe.
+        proc = psutil.Process(pid)
+        if not proc.is_running():
+            pid_file.unlink(missing_ok=True)
+            return False, None
+        cmdline = " ".join(proc.cmdline())
+        if cmdline and "delta_os.bridge" not in cmdline:
+            pid_file.unlink(missing_ok=True)
+            return False, None
         return True, pid
-    except (ValueError, OSError, ProcessLookupError):
+    except (ValueError, OSError, ProcessLookupError, Exception):
         try:
             pid_file.unlink(missing_ok=True)
         except Exception:
@@ -1161,7 +1281,7 @@ def is_bridge_daemon_running() -> tuple[bool, int | None]:
         return False, None
 
 
-def start_bridge_daemon(hostname: str = "127.0.0.1", port: int = 8765, cors: str = "*") -> dict[str, Any]:
+def start_bridge_daemon(hostname: str = "127.0.0.1", port: int = 8765, cors: str = "http://127.0.0.1:*,http://localhost:*") -> dict[str, Any]:
     running, pid = is_bridge_daemon_running()
     if running:
         return {"status": "ALREADY_RUNNING", "pid": pid, "message": f"Bridge already running (PID: {pid})"}
@@ -1206,13 +1326,12 @@ def stop_bridge_daemon() -> dict[str, Any]:
             pid_file.unlink(missing_ok=True)
         return {"status": "NOT_RUNNING", "message": "Bridge is not running."}
     import signal
+    import psutil
     try:
         os.kill(pid, signal.SIGTERM)
         for _ in range(15):
             time.sleep(0.2)
-            try:
-                os.kill(pid, 0)
-            except OSError:
+            if not psutil.pid_exists(pid):
                 break
         else:
             sigkill = getattr(signal, "SIGKILL", None)

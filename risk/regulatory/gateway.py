@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 from enum import StrEnum
 from typing import Any
@@ -374,9 +374,7 @@ class RegulatoryGateway:
     def add_short_locate(self, symbol: str, locate_id: str, expiry_hours: int = 24) -> None:
         """Add a short locate for a symbol."""
         symbol = symbol.upper()
-        expiry = datetime.now(timezone.utc).replace(
-            hour=expiry_hours
-        )
+        expiry = datetime.now(timezone.utc) + timedelta(hours=expiry_hours)
         self._short_locates[symbol] = expiry
     
     def expire_old_locates(self) -> None:

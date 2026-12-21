@@ -167,12 +167,21 @@ class BlackLittermanModel:
                         else:
                             P[i, j] = 1.0
                 Q[i] = view.view_return
-                # Uncertainty matrix (inverse of confidence)
-                Omega[i, i] = (1.0 - view.confidence) / view.confidence
+                # Uncertainty matrix (scaled view variance, clamped away from 0/1 singularities)
+                conf = min(max(float(view.confidence), 1e-4), 1.0 - 1e-4)
+                p_row = P[i]
+                view_var = float(p_row @ (self.tau * covariance.values) @ p_row) or 1e-4
+                Omega[i, i] = max(1e-8, ((1.0 - conf) / conf) * view_var)
         else:
             P = view_matrix.values
             Q = np.array([v.view_return for v in views])
-            Omega = np.diag([(1.0 - v.confidence) / v.confidence for v in views])
+            diag_vals = []
+            for i, v in enumerate(views):
+                conf = min(max(float(v.confidence), 1e-4), 1.0 - 1e-4)
+                p_row = P[i]
+                view_var = float(p_row @ (self.tau * covariance.values) @ p_row) or 1e-4
+                diag_vals.append(max(1e-8, ((1.0 - conf) / conf) * view_var))
+            Omega = np.diag(diag_vals)
         
         # Black-Litterman formula
         tau = self.tau
@@ -207,14 +216,16 @@ class HierarchicalRiskParity:
         
         # Convert covariance to correlation
         std = np.sqrt(np.diag(covariance.values))
-        correlation = (covariance.values / std[:, None] / std[None, :])
-        
-        # Distance matrix
-        distance = np.sqrt(2 * (1 - correlation))
+        correlation = np.clip(covariance.values / std[:, None] / std[None, :], -1.0, 1.0)
+
+        # Distance matrix (zero exact diagonal for scipy squareform)
+        distance = np.sqrt(np.clip(2 * (1 - correlation), 0.0, None))
         distance = np.nan_to_num(distance)
-        
+        np.fill_diagonal(distance, 0.0)
+        distance = 0.5 * (distance + distance.T)
+
         # Hierarchical clustering
-        linkage_matrix = linkage(squareform(distance), method='ward')
+        linkage_matrix = linkage(squareform(distance, checks=False), method='ward')
         
         # Get clusters
         clusters = fcluster(linkage_matrix, t=0.5, criterion='distance')
@@ -236,14 +247,16 @@ class HierarchicalRiskParity:
         
         # Convert covariance to correlation
         std = np.sqrt(np.diag(covariance.values))
-        correlation = (covariance.values / std[:, None] / std[None, :])
-        
-        # Distance matrix
-        distance = np.sqrt(2 * (1 - correlation))
+        correlation = np.clip(covariance.values / std[:, None] / std[None, :], -1.0, 1.0)
+
+        # Distance matrix (zero exact diagonal for scipy squareform)
+        distance = np.sqrt(np.clip(2 * (1 - correlation), 0.0, None))
         distance = np.nan_to_num(distance)
-        
+        np.fill_diagonal(distance, 0.0)
+        distance = 0.5 * (distance + distance.T)
+
         # Hierarchical clustering
-        linkage_matrix = linkage(squareform(distance), method='ward')
+        linkage_matrix = linkage(squareform(distance, checks=False), method='ward')
         
         # Get order from dendrogram
         dendro = dendrogram(linkage_matrix, no_plot=True)
@@ -264,17 +277,26 @@ class HierarchicalRiskParity:
         left = ordered_indices[:mid]
         right = ordered_indices[mid:]
         
-        # Calculate cluster variances
+        # Calculate inverse-variance cluster weights for true HRP bisection
         left_cov = covariance.iloc[left, left]
         right_cov = covariance.iloc[right, right]
-        
-        left_var = np.sum(left_cov.values) / len(left) ** 2
-        right_var = np.sum(right_cov.values) / len(right) ** 2
-        
+
+        def _cluster_var(sub_cov: np.ndarray) -> float:
+            iv = 1.0 / np.clip(np.diag(sub_cov), 1e-12, None)
+            iv /= iv.sum()
+            return float(iv @ sub_cov @ iv)
+
+        left_var = _cluster_var(left_cov.values)
+        right_var = _cluster_var(right_cov.values)
+
         # Allocate weights inversely proportional to variance
         total_var = left_var + right_var
-        left_weight = right_var / total_var
-        right_weight = left_var / total_var
+        if total_var <= 0:
+            left_weight = 0.5
+            right_weight = 0.5
+        else:
+            left_weight = 1.0 - left_var / total_var
+            right_weight = 1.0 - right_var / total_var
         
         # Recursively allocate
         weights.iloc[left] *= left_weight
@@ -663,12 +685,9 @@ class PortfolioOptimizer:
         # Initialize equal weights
         weights = pd.Series(1.0 / len(covariance), index=covariance.columns)
         
-        # Recursive bisection
-        weights_iloc = self.hrp.recursive_bisection(covariance, weights, ordered_indices)
-        
-        # Map back to original index
-        weights_ordered = weights_iloc.iloc[ordered_indices]
-        weights = pd.Series(weights_ordered.values, index=covariance.columns)
+        # Recursive bisection mutates weights at their true positional indices (iloc[left/right])
+        weights = self.hrp.recursive_bisection(covariance, weights, ordered_indices)
+        weights = weights / (weights.sum() or 1.0)
         
         portfolio_var = weights @ covariance.values @ weights
         

@@ -253,7 +253,7 @@ class EmergencyMonitor:
         if state.adv == 0:
             return None
         
-        liquidity_ratio = float(state.current_position / state.adv)
+        liquidity_ratio = float(abs(state.current_position) / state.adv)
         
         if liquidity_ratio > self._criteria.liquidity_horizon_limit_pct:
             return DisqualificationEvent(

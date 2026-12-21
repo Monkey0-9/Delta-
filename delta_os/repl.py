@@ -730,6 +730,8 @@ class Terminal:
         ads = [self.router.paper]
         if self.router.alpaca is not None:
             ads.append(self.router.alpaca)
+        if self.router.ibkr is not None:
+            ads.append(self.router.ibkr)
         receipt = self.safety.kill_all(ads)
         return (f"KILLED: cancel-all {receipt['layer1_cancelled']} "
                 f"({receipt['layer1_ms']}ms) + FROZEN. /unlock to resume. "
@@ -1581,22 +1583,23 @@ class Terminal:
             card_note = "brain gate ALLOW: " + "; ".join(gate["reasons"])
         # Small-account engine: 0.25-Kelly size guide + R:R >= 1:2 + drag.
         # NO_DEMO_STATE: no $1M fallback — equity must come from the ledger.
-        eq: float | None = None
-        try:
-            cur = self.router.current()
-            ledger = getattr(cur, "_ledger", None)
-            if ledger is not None:
-                eq = float(getattr(ledger, "cash", 0.0))
-            elif hasattr(cur, "status"):
-                st = cur.status()
-                if isinstance(st, dict) and st.get("cash") is not None:
-                    eq = float(st["cash"])
-            elif hasattr(cur, "cash"):
-                eq = float(cur.cash)
-            elif hasattr(cur, "equity"):
-                eq = float(cur.equity)
-        except Exception:
-            eq = None
+        eq: float | None = self._ledger_equity()
+        if eq is None:
+            try:
+                cur = self.router.current()
+                ledger = getattr(cur, "_ledger", None)
+                if ledger is not None:
+                    eq = float(getattr(ledger, "cash", 0.0))
+                elif hasattr(cur, "status"):
+                    st = cur.status()
+                    if isinstance(st, dict) and st.get("cash") is not None:
+                        eq = float(st["cash"])
+                elif hasattr(cur, "cash"):
+                    eq = float(cur.cash)
+                elif hasattr(cur, "equity"):
+                    eq = float(cur.equity)
+            except Exception:
+                eq = None
 
         if eq is None and hasattr(self.router, "paper"):
             try:
@@ -1645,8 +1648,14 @@ class Terminal:
 
         from core.paths import delta_path as _delta_path
         _seen_path = _delta_path("oms", "seen_keys.txt") if os.environ.get("DELTA_HOME") else None
-        fw = self.__dict__.setdefault("_firewall", RiskFirewall(seen_keys_path=_seen_path))
-        idem = f"os-{sym}-{side}-{qty}-{px}"
+        fw = self.__dict__.setdefault(
+            "_firewall",
+            RiskFirewall(
+                kill_switch=getattr(self.safety.kill, "_board", None),
+                seen_keys_path=_seen_path,
+            ),
+        )
+        idem = f"os-{sym}-{side}-{qty}-{px}-{_uuid.uuid4().hex[:8]}"
         try:
             fw_decision = fw.check(
                 TradeIntent(order_id=_uuid.uuid4(), instrument_id=_uuid.uuid4(),
@@ -1742,9 +1751,10 @@ class Terminal:
         order_type = OrderType.LIMIT if limit else OrderType.MARKET
 
         if "twap" in kw:
+            fw._seen_keys.discard(idem)
             outs = []
             for s in Q.twap_schedule(qty, int(kw["twap"])):
-                s_idem = f"os-{sym}-{s['slice']}-{s['qty']}"
+                s_idem = f"os-{sym}-{side}-{s['slice']}-{s['qty']}-{_uuid.uuid4().hex[:8]}"
                 s_order = Order(
                     instrument_id=_uuid.uuid4(),
                     side=order_side,
@@ -1895,15 +1905,7 @@ class Terminal:
         except Exception:
             pass
         if "--no-depth" not in args:
-            last = candles[-1]["close"]
-            spread = max(0.01, round(last * 0.0002, 2))
-            half = spread / 2.0
-            bids = []
-            asks = []
-            for k in range(5):
-                bids.append({"price": round(last - half - k * 0.02, 2), "size": 150 * (k + 1)})
-                asks.append({"price": round(last + half + k * 0.02, 2), "size": 150 * (k + 1)})
-            depth_str = render_depth_ladder(bids, asks, width=64, provenance="SYNTHETIC")
+            depth_str = render_depth_ladder([], [], width=64, provenance="UNAVAILABLE")
             chart_str += "\n" + depth_str
         return chart_str
 

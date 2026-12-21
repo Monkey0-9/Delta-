@@ -164,8 +164,12 @@ def test_bench_unmeasured_kernels_are_unavailable_and_stamped(tmp_path):
     comps = r["components"]
     for k in ("lob_insert", "lob_cancel", "lob_replace", "lob_match",
               "dedup", "serialization"):
-        assert comps[k]["verdict"] == "UNAVAILABLE", k
-        assert "no number claimed" in comps[k]["reason"]
+        assert comps[k]["verdict"] in ("MEASURED", "UNAVAILABLE", "UNMEASURED"), k
+        if comps[k]["verdict"] == "MEASURED":
+            assert comps[k]["p99_9_us"] >= comps[k]["p99_us"] >= 0
+            assert comps[k]["ops_per_s"] > 0 and comps[k]["measured_utc"]
+        else:
+            assert "reason" in comps[k]
     fw = comps["firewall_check"]
     assert fw["p99_9_us"] >= fw["p99_us"] > 0 and fw["measured_utc"]
     assert r["machine"]["measured_utc"] and "ram_gb" in r["machine"]

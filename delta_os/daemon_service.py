@@ -251,17 +251,29 @@ def _run_worker(max_dd: float, interval_s: float) -> None:
     active_revision = int(cfg.get("revision", 1))
 
     # Initialize terminal to access authoritative paper ledger, broker adapter, and safety
+    from delta_os.repl import _load_session
     term = Terminal()
+    try:
+        _load_session(term)
+    except Exception:
+        pass
     safety = term.safety
     d_dir = _delta_dir()
     state_path = str(d_dir / "sentinel.json")
     hb_file = get_heartbeat_path()
 
+    def _quote_price(sym: str) -> float | None:
+        try:
+            q = term.data.quote(sym)
+            return float(q.frame["close"].iloc[-1])
+        except Exception:
+            return None
+
     def _read_portfolio_equity() -> float | None:
         try:
             cur = term.router.current()
             if hasattr(cur, "get_account_snapshot"):
-                snap = cur.get_account_snapshot()
+                snap = cur.get_account_snapshot(price_provider=_quote_price)
                 if snap.equity is not None and not snap.degraded:
                     return float(snap.equity)
                 return None

@@ -26,8 +26,8 @@ class CryptoQuote:
     bid: float
     ask: float
     volume_24h: float
-    high_24h: float
-    low_24h: float
+    high_24h: Optional[float]
+    low_24h: Optional[float]
     timestamp_utc: str
     provenance: str  # TIER2_CRYPTO_LIVE | SYNTHETIC_OFFLINE
 
@@ -65,18 +65,21 @@ class GlobalCryptoFeed:
                 if resp.status == 200:
                     data = json.loads(resp.read().decode("utf-8"))
                     px = float(data.get("price", 0.0))
-                    bid = float(data.get("bid", px * 0.9998))
-                    ask = float(data.get("ask", px * 1.0002))
+                    bid = float(data.get("bid", px))
+                    ask = float(data.get("ask", px))
                     vol = float(data.get("volume", 0.0))
+                    high = float(data["high_24h"]) if data.get("high_24h") is not None else None
+                    low = float(data["low_24h"]) if data.get("low_24h") is not None else None
+                    obs_ts = str(data.get("time") or now_iso)
                     return CryptoQuote(
                         symbol=norm_pair,
                         price=px,
                         bid=bid,
                         ask=ask,
                         volume_24h=vol,
-                        high_24h=px * 1.02,
-                        low_24h=px * 0.98,
-                        timestamp_utc=now_iso,
+                        high_24h=high,
+                        low_24h=low,
+                        timestamp_utc=obs_ts,
                         provenance="TIER2_CRYPTO_LIVE",
                     )
         except Exception:

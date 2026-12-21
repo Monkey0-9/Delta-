@@ -322,13 +322,9 @@ class UncertaintyEngine:
             "investigate_uncertainty",
         )
 
-        # Compatibility rule:
-        #
-        # Older callers are allowed to lower trade_confidence without also
-        # supplying a lower reduce_confidence. The engine normalizes the
-        # reduction threshold instead of raising an unnecessary constructor
-        # error.
-        if reduce_confidence > trade_confidence:
+        # Invariant: reduce_confidence >= trade_confidence so the REDUCE band
+        # [trade_confidence, reduce_confidence) remains reachable.
+        if reduce_confidence < trade_confidence:
             reduce_confidence = trade_confidence
 
         self.trade_confidence = trade_confidence

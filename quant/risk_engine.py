@@ -159,11 +159,11 @@ class RiskEngine:
         drawdown = (equity_array - running_max) / running_max
         
         # Find maximum drawdown
-        max_drawdown_idx = np.argmin(drawdown)
+        max_drawdown_idx = int(np.argmin(drawdown))
         max_drawdown = drawdown[max_drawdown_idx]
-        
+
         # Calculate duration (in periods)
-        peak_idx = np.argmax(equity_array[:max_drawdown_idx])
+        peak_idx = int(np.argmax(equity_array[:max_drawdown_idx])) if max_drawdown_idx > 0 else 0
         duration = max_drawdown_idx - peak_idx
         
         return {
@@ -207,12 +207,9 @@ class RiskEngine:
         # Calculate excess returns
         excess_returns = returns_array - (risk_free_rate / 252)
         
-        # Calculate downside deviation
-        downside_returns = excess_returns[excess_returns < 0]
-        if len(downside_returns) == 0:
-            return 0.0
-        
-        downside_deviation = np.std(downside_returns)
+        # Calculate downside semi-deviation over all observations (MAR = 0)
+        downside_sq = np.minimum(excess_returns, 0.0) ** 2
+        downside_deviation = float(np.sqrt(np.mean(downside_sq)))
         
         if downside_deviation == 0:
             return 0.0

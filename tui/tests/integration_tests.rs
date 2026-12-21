@@ -414,3 +414,34 @@ fn test_candlestick_and_research_data_structures() {
     assert_eq!(chart.last_price, 184.32);
     assert!(chart.show_volume);
 }
+
+#[test]
+fn test_order_ticket_honors_sell_and_utf8_cursor_safe() {
+    use delta_tui::bridge::protocol::QuoteResponse;
+    let mut app = App::new(None);
+    app.state.market.quote = Some(QuoteResponse {
+        symbol: "NVDA".into(),
+        price: 135.5,
+        ..Default::default()
+    });
+
+    for cmd in ["/order NVDA SELL 200", "/order SELL NVDA 200", "/sell NVDA 200"] {
+        app.state.ui.order_ticket.is_open = false;
+        app.state.ui.input_buffer = cmd.into();
+        app.update(Action::SubmitInput);
+        assert!(app.state.ui.order_ticket.is_open, "failed for {cmd}");
+        assert_eq!(app.state.ui.order_ticket.symbol, "NVDA");
+        assert_eq!(app.state.ui.order_ticket.side, "SELL", "side mismatch for {cmd}");
+        assert_eq!(app.state.ui.order_ticket.qty, 200.0);
+    }
+
+    // Multi-byte UTF-8 cursor editing must not panic
+    app.update(Action::ClearInput);
+    app.update(Action::InputChar('₹'));
+    app.update(Action::InputChar('€'));
+    app.update(Action::CursorLeft);
+    app.update(Action::InputChar('A'));
+    app.update(Action::Backspace);
+    app.update(Action::Delete);
+    assert_eq!(app.state.ui.input_buffer, "₹");
+}

@@ -249,14 +249,21 @@ class FixInitiator:
                     logger.warning("FIX connection closed by remote peer.")
                     break
                 buf += data.decode("ascii", errors="replace")
-                while "10=" in buf:
-                    end_idx = buf.find("10=") + 7
-                    if len(buf) >= end_idx:
-                        raw_msg = buf[:end_idx]
-                        buf = buf[end_idx:]
-                        await self._process_inbound_message(raw_msg)
+                while True:
+                    idx = buf.find("\x0110=")
+                    if idx == -1 and buf.startswith("10="):
+                        idx = 0
+                        sep = buf.find("\x01", 3)
+                    elif idx != -1:
+                        sep = buf.find("\x01", idx + 4)
                     else:
                         break
+                    if sep == -1:
+                        break
+                    end_idx = sep + 1
+                    raw_msg = buf[:end_idx]
+                    buf = buf[end_idx:]
+                    await self._process_inbound_message(raw_msg)
             except asyncio.CancelledError:
                 break
             except Exception as e:
@@ -274,16 +281,22 @@ class FixInitiator:
             logger.critical(f"FIX framing violation: {exc}")
             return
 
-        seq = int(msg.get("34", "-1"))
+        try:
+            seq = int(msg.get("34", "-1"))
+        except (TypeError, ValueError):
+            self._halted = True
+            logger.critical("FIX message missing/non-integer MsgSeqNum (34)")
+            return
         msg_type = msg.get("35", "")
         poss_dup = msg.get("43") == "Y"
 
         self.store.log_message(self.session_id, "IN", seq, msg_type, raw_msg)
 
         # Sequence checking & Gap handling
-        if seq < self.in_seq and not poss_dup:
-            self._halted = True
-            logger.critical(f"Stale sequence received: got {seq}, expected {self.in_seq}")
+        if seq < self.in_seq:
+            if not poss_dup:
+                self._halted = True
+                logger.critical(f"Stale sequence received: got {seq}, expected {self.in_seq}")
             return
 
         if seq > self.in_seq:
@@ -294,6 +307,9 @@ class FixInitiator:
 
         # Correct sequence number
         self.in_seq += 1
+        while self.in_seq in self.pending_resends:
+            self.pending_resends.pop(self.in_seq, None)
+            self.in_seq += 1
         self.store.update_seq(self.session_id, in_seq=self.in_seq)
 
         # Dispatch message type

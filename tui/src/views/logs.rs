@@ -96,8 +96,11 @@ fn render_logs_table(frame: &mut Frame, area: Rect, state: &ApplicationState) {
         })
         .collect();
 
+    let total_filtered = filtered_logs.len();
+    let offset = state.logs.scroll_offset.min(total_filtered.saturating_sub(1));
     let rows: Vec<Row> = filtered_logs
         .iter()
+        .skip(offset)
         .enumerate()
         .map(|(idx, l)| {
             let level_span = match l.level.to_uppercase().as_str() {

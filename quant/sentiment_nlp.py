@@ -52,7 +52,7 @@ class SentimentAnalyzer:
         # Catalyst patterns
         self.catalyst_patterns = {
             'earnings': [
-                r'earnings?(?:\s+per\s+share|',
+                r'earnings?(?:\s+per\s+share)?',
                 r'eps',
                 r'revenue',
                 r'quarterly\s+results',

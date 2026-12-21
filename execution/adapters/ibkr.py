@@ -242,18 +242,20 @@ class IBKRClientPortalAdapter:
             if isinstance(resp_data, list) and len(resp_data) > 0 and "id" in resp_data[0] and "order_id" not in resp_data[0]:
                 prompt_id = str(resp_data[0].get("id"))
                 reply_url = f"{self._base_url()}/v1/api/iserver/reply/{prompt_id}"
-                try:
-                    r_rep = httpx.post(reply_url, json={"confirmed": True}, timeout=self.timeout_s, verify=self._tls_verify())
-                    if r_rep.status_code in (200, 201):
-                        resp_data = r_rep.json()
-                except Exception:
-                    pass
+                r_rep = httpx.post(reply_url, json={"confirmed": True}, timeout=self.timeout_s, verify=self._tls_verify())
+                if r_rep.status_code not in (200, 201):
+                    raise IBKRError(
+                        f"IBKR order confirmation prompt {prompt_id} failed HTTP {r_rep.status_code}: {r_rep.text[:200]}"
+                    )
+                resp_data = r_rep.json()
 
             order_id = ""
             status = "SUBMITTED"
             if isinstance(resp_data, list) and len(resp_data) > 0:
                 order_id = str(resp_data[0].get("order_id", ""))
                 status = str(resp_data[0].get("order_status", "SUBMITTED"))
+            if not order_id.strip():
+                raise IBKRError(f"IBKR order submission returned no authoritative order_id: {resp_data!r}")
 
             return {
                 "order_id": order_id,

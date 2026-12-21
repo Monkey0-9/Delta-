@@ -210,40 +210,54 @@ class PointInTimeStore:
         end: datetime,
         data_type: str,
         pit_lag_minutes: int = 15,
+        as_of: Optional[datetime] = None,
     ) -> pd.DataFrame:
-        """Get time series data with point-in-time awareness"""
+        """Get time series data with point-in-time awareness."""
         cursor = self._conn.cursor()
-        
-        # Get data available at each point in time
-        # This is a simplified version - real implementation would be more complex
+
+        start_utc = start if start.tzinfo else start.replace(tzinfo=timezone.utc)
+        end_utc = end if end.tzinfo else end.replace(tzinfo=timezone.utc)
+        cutoff = (as_of if as_of is not None else end_utc)
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=timezone.utc)
+        cutoff = cutoff - timedelta(minutes=pit_lag_minutes)
+
         cursor.execute("""
             SELECT timestamp, pit_timestamp, data, revision, data_hash
             FROM pit_records
-            WHERE symbol = ? 
+            WHERE symbol = ?
             AND data_type = ?
-            AND timestamp >= ? 
-            AND timestamp <= ?
-            AND pit_timestamp <= datetime(timestamp, '-' || ? || ' minutes')
             ORDER BY timestamp
-        """, (symbol, data_type, start.isoformat(), end.isoformat(), pit_lag_minutes))
-        
+        """, (symbol, data_type))
+
         rows = cursor.fetchall()
         if not rows:
             return pd.DataFrame()
-        
-        # Convert to DataFrame
+
         data_list = []
         for row in rows:
+            obs_ts = datetime.fromisoformat(row[0])
+            pit_ts = datetime.fromisoformat(row[1])
+            if obs_ts.tzinfo is None:
+                obs_ts = obs_ts.replace(tzinfo=timezone.utc)
+            if pit_ts.tzinfo is None:
+                pit_ts = pit_ts.replace(tzinfo=timezone.utc)
+            if obs_ts < start_utc or obs_ts > end_utc or pit_ts > cutoff:
+                continue
             data = json.loads(row[2])
-            data['pit_timestamp'] = datetime.fromisoformat(row[1])
+            data['timestamp'] = obs_ts
+            data['pit_timestamp'] = pit_ts
             data['revision'] = row[3]
             data['data_hash'] = row[4]
             data_list.append(data)
-        
+
+        if not data_list:
+            return pd.DataFrame()
+
         df = pd.DataFrame(data_list)
-        df['timestamp'] = pd.to_datetime(df['timestamp'])
+        df['timestamp'] = pd.to_datetime(df['timestamp'], utc=True)
         df.set_index('timestamp', inplace=True)
-        
+
         return df
     
     def get_symbols(self) -> List[str]:

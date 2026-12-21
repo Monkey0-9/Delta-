@@ -142,7 +142,11 @@ class AlpacaAdapter:
     timeout_s: float = 10.0
 
     def __post_init__(self) -> None:
-        if self.base_url.rstrip("/") == ALPACA_LIVE:
+        base = self.base_url.rstrip("/")
+        if base.endswith("/v2"):
+            base = base[:-3]
+        self.base_url = base
+        if self.base_url == ALPACA_LIVE:
             raise BrokerError("live Alpaca base refused here; use brokers.live "
                               "authorization path.")
 
@@ -215,7 +219,9 @@ class AlpacaAdapter:
                              timeout=self.timeout_s)
             if r.status_code not in (200, 207):
                 raise BrokerError(f"cancel-all HTTP {r.status_code}.")
-            return {"cancelled": r.json()}
+            res = r.json()
+            count = len(res) if isinstance(res, list) else int(res or 0)
+            return {"cancelled": count, "orders": res}
         except BrokerError:
             raise
         except Exception as exc:
@@ -306,11 +312,15 @@ class IBKRAdapter:
     account_id: str = ""
     name: str = "ibkr"
     timeout_s: float = 10.0
+    kill_board: Any = None
 
     def _client(self):
         from execution.adapters.ibkr import IBKRClientPortalAdapter
         return IBKRClientPortalAdapter(
-            host=self.host, account_id=self.account_id, timeout_s=self.timeout_s
+            host=self.host,
+            account_id=self.account_id,
+            timeout_s=self.timeout_s,
+            kill_board=self.kill_board,
         )
 
     def status(self) -> dict:
@@ -323,13 +333,13 @@ class IBKRAdapter:
             return {"broker": "ibkr", "connected": False, "error": str(exc)[:200]}
 
     def submit(self, symbol: str, side: str, quantity: float, price: float | None = None,
-               idempotency_key: str = "") -> dict:
+               idempotency_key: str = "", data_age_s: float | None = 0.0) -> dict:
         if not self.host:
             raise BrokerError("IBKR gateway host not configured.")
         try:
             return self._client().submit(
                 symbol=symbol, side=side, quantity=quantity, price=price,
-                idempotency_key=idempotency_key
+                idempotency_key=idempotency_key, data_age_s=data_age_s,
             )
         except Exception as exc:
             raise BrokerError(f"IBKR order submission failed: {exc}") from exc
@@ -338,7 +348,7 @@ class IBKRAdapter:
         if not self.host:
             raise BrokerError("IBKR gateway host not configured.")
         try:
-            return self._client().cancel_order(order_id)
+            return self._client().cancel(order_id)
         except Exception as exc:
             raise BrokerError(f"IBKR cancel order failed: {exc}") from exc
 

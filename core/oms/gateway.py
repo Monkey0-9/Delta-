@@ -239,6 +239,8 @@ class OrderGateway:
         expected_version: int | None = None,
         reservation_ceiling: Decimal | None = None,
         claim_new: bool = False,
+        current_position: Decimal | None = None,
+        max_intraday_position: Decimal | None = None,
     ) -> int:
         next_ver = self._state_versions.get(order.idempotency_key, 0) + 1
         if expected_version is not None and self._state_versions.get(order.idempotency_key, 0) != expected_version:
@@ -264,6 +266,22 @@ class OrderGateway:
                     total = sum((Decimal(r["reserved_notional"]) for r in amounts), Decimal("0"))
                     if not total.is_finite() or total < 0 or total + reserved > reservation_ceiling:
                         raise ValueError("shared_reservation_limit_breach")
+                if current_position is not None and max_intraday_position is not None:
+                    placeholders = ",".join("?" for _ in _NONTERMINAL_RECOVERABLE_STATUSES)
+                    inst_rows = conn.execute(
+                        f"SELECT side, quantity, intent_json FROM oms_gateway_intents "
+                        f"WHERE instrument_id = ? AND idempotency_key != ? AND status IN ({placeholders})",
+                        (str(order.instrument_id), order.idempotency_key, *_NONTERMINAL_RECOVERABLE_STATUSES),
+                    ).fetchall()
+                    open_signed = Decimal("0")
+                    for ir in inst_rows:
+                        iqty = Decimal(str(ir["quantity"]))
+                        ifilled = Decimal(str(json.loads(str(ir["intent_json"])).get("filled_quantity", "0")))
+                        irem = max(Decimal("0"), iqty - ifilled)
+                        open_signed += irem if str(ir["side"]).lower() == "buy" else -irem
+                    signed = order.quantity if order.side.value == "buy" else -order.quantity
+                    if abs(current_position + open_signed + signed) > max_intraday_position:
+                        raise ValueError("shared_position_limit_breach")
                 durable_version = int(row["state_version"]) if row is not None else 0
                 if durable_version != next_ver - 1:
                     raise ValueError(
@@ -741,11 +759,25 @@ class OrderGateway:
                 ceiling = min(ceiling, portfolio_equity * self.firewall.limits.max_leverage)
             ceiling -= portfolio_gross if portfolio_gross is not None else Decimal("0")
             try:
-                self._save_intent(submitted, intent_meta, reserve_amt, ts,
-                                  reservation_ceiling=ceiling, claim_new=True)
+                self._save_intent(
+                    submitted,
+                    intent_meta,
+                    reserve_amt,
+                    ts,
+                    reservation_ceiling=ceiling,
+                    claim_new=True,
+                    current_position=current_position,
+                    max_intraday_position=self.firewall.limits.max_intraday_position,
+                )
             except ValueError as exc:
-                if str(exc) not in ("durable_duplicate_idempotency_key", "shared_reservation_limit_breach"):
+                if str(exc) not in (
+                    "durable_duplicate_idempotency_key",
+                    "shared_reservation_limit_breach",
+                    "shared_position_limit_breach",
+                ):
                     raise
+                if str(exc) in ("shared_reservation_limit_breach", "shared_position_limit_breach"):
+                    self.firewall._seen_keys.discard(order.idempotency_key)
                 entry.update(verdict="block", reasons=[str(exc)], broker_ack=None)
                 self.audit_log.append(entry)
                 return GatewayDecision(False, o2, (str(exc),), decision.risk_decision_id, entry)
@@ -797,19 +829,37 @@ class OrderGateway:
                                        decision.risk_decision_id, entry,
                                        submitted=True)
             acked = submitted.transition(OrderStatus.ACKNOWLEDGED, timestamp=ts)
-            # D-037/D-049: If ack is immediately FILLED, transition ACKNOWLEDGED -> FILLED
-            # and persist FILLED before releasing reservation; otherwise keep reserved.
+            # D-037/D-049: If ack is immediately FILLED or PARTIALLY_FILLED, record
+            # authoritative fill quantity before releasing/adjusting reservation.
             ack_status_str = str(ack.get("status", "")).strip().lower()
-            if ack_status_str == "filled":
-                filled_order = acked.record_fill(acked.remaining_quantity, timestamp=ts)
-                intent_meta["filled_quantity"] = str(filled_order.quantity)
-                self._save_intent(filled_order, intent_meta, Decimal("0"), ts)
-                self._reserved_by_key.pop(order.idempotency_key, None)
-                entry["broker_ack"] = ack
-                entry["submitted"] = True
-                self.audit_log.append(entry)
-                return GatewayDecision(True, filled_order, (), decision.risk_decision_id,
-                                       entry, submitted=True)
+            raw_filled = ack.get("filled_qty", ack.get("filled"))
+            if ack_status_str in ("filled", "partially_filled", "partial"):
+                if raw_filled is not None and str(raw_filled).strip() != "":
+                    fill_amt = Decimal(str(raw_filled))
+                elif ack_status_str == "filled":
+                    fill_amt = acked.remaining_quantity
+                else:
+                    fill_amt = Decimal("0")
+                if fill_amt > Decimal("0") and fill_amt <= acked.remaining_quantity:
+                    filled_order = acked.record_fill(fill_amt, timestamp=ts)
+                    intent_meta["filled_quantity"] = str(filled_order.filled_quantity)
+                    if filled_order.status == OrderStatus.FILLED:
+                        new_res = Decimal("0")
+                    elif ref_price is not None and ref_price > 0:
+                        new_res = max(Decimal("0"), filled_order.remaining_quantity) * ref_price
+                    else:
+                        new_res = reserve_amt
+                    self._save_intent(filled_order, intent_meta, new_res, ts)
+                    if new_res <= 0:
+                        self._reserved_by_key.pop(order.idempotency_key, None)
+                    else:
+                        self._reserved_by_key[order.idempotency_key] = new_res
+                        self._open_orders[order.idempotency_key] = filled_order
+                    entry["broker_ack"] = ack
+                    entry["submitted"] = True
+                    self.audit_log.append(entry)
+                    return GatewayDecision(True, filled_order, (), decision.risk_decision_id,
+                                           entry, submitted=True)
             self._save_intent(acked, intent_meta, reserve_amt, ts)
             self._open_orders[order.idempotency_key] = acked
             entry["broker_ack"] = ack

@@ -52,13 +52,13 @@ class VWAPCalculator:
         
         vwap = cumulative_pv / cumulative_volume
         
-        # Calculate standard deviation bands
+        # Calculate standard deviation bands (true volume-weighted squared deviation)
         df['vwap'] = vwap
-        df['deviation'] = (df['typical_price'] - df['vwap']).abs()
-        df['weighted_deviation'] = df['deviation'] * df['volume']
-        
+        df['deviation_sq'] = (df['typical_price'] - df['vwap']) ** 2
+        df['weighted_deviation'] = df['deviation_sq'] * df['volume']
+
         cumulative_weighted_deviation = df['weighted_deviation'].cumsum()
-        std_dev = np.sqrt(cumulative_weighted_deviation / cumulative_volume)
+        std_dev = np.sqrt(cumulative_weighted_deviation / cumulative_volume.replace(0, np.nan)).fillna(0.0)
         
         # Get latest values
         latest_vwap = vwap.iloc[-1]
@@ -186,21 +186,29 @@ class VolumeProfile:
         else:
             poc = 0
         
-        # Calculate Value Area (70% of volume)
+        # Calculate Value Area (70% of volume expanding outward from POC)
         total_volume = sum(volume_at_level.values())
         value_area_volume = total_volume * 0.70
-        
-        # Find Value Area High (VAH) and Value Area Low (VAL)
+
         sorted_levels = sorted(volume_at_level.keys())
-        cumulative_volume = 0
-        vah = sorted_levels[-1]
-        val = sorted_levels[0]
-        
-        for level in sorted_levels:
-            cumulative_volume += volume_at_level[level]
-            if cumulative_volume >= value_area_volume:
-                val = level
+        if not sorted_levels:
+            return {}
+        poc_idx = sorted_levels.index(poc) if poc in sorted_levels else 0
+        lo_idx = hi_idx = poc_idx
+        cumulative_volume = volume_at_level[sorted_levels[poc_idx]]
+        while cumulative_volume < value_area_volume and (lo_idx > 0 or hi_idx < len(sorted_levels) - 1):
+            v_lo = volume_at_level[sorted_levels[lo_idx - 1]] if lo_idx > 0 else -1.0
+            v_hi = volume_at_level[sorted_levels[hi_idx + 1]] if hi_idx < len(sorted_levels) - 1 else -1.0
+            if v_hi >= v_lo and hi_idx < len(sorted_levels) - 1:
+                hi_idx += 1
+                cumulative_volume += volume_at_level[sorted_levels[hi_idx]]
+            elif lo_idx > 0:
+                lo_idx -= 1
+                cumulative_volume += volume_at_level[sorted_levels[lo_idx]]
+            else:
                 break
+        val = sorted_levels[lo_idx]
+        vah = sorted_levels[hi_idx]
         
         return {
             "poc": poc,

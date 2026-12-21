@@ -25,7 +25,7 @@ pub fn handle_key_event(key: KeyEvent, state: &ApplicationState) -> Action {
     // Modal interceptor: Kill Switch Prompt
     if state.ui.kill_prompt_open {
         match key.code {
-            KeyCode::Char('y') | KeyCode::Char('Y') => return Action::ConfirmKillSwitch,
+            KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => return Action::ConfirmKillSwitch,
             KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => return Action::CancelKillSwitch,
             _ => return Action::None,
         }

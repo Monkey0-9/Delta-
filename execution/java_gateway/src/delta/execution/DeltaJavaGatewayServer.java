@@ -80,23 +80,35 @@ public final class DeltaJavaGatewayServer {
                         long priceTicks = Long.parseLong(parts[5]);
                         long qty = Long.parseLong(parts[6]);
 
-                        long seq = ringBuffer.next();
-                        OrderEvent event = ringBuffer.get(seq);
-                        event.clear();
-                        event.sequence = seq;
-                        event.clOrdId = clOrdId;
-                        event.symbol = symbol;
-                        event.side = side;
-                        event.orderType = type;
-                        event.priceTicks = priceTicks;
-                        event.quantity = qty;
-                        event.timestampNs = System.nanoTime();
-                        ringBuffer.publish(seq);
-                        cursor.incrementAndGet();
+                        long seq;
+                        OrderEvent snapshotEvent = new OrderEvent();
+                        synchronized (ringBuffer) {
+                            seq = ringBuffer.next();
+                            OrderEvent event = ringBuffer.get(seq);
+                            event.clear();
+                            event.sequence = seq;
+                            event.clOrdId = clOrdId;
+                            event.symbol = symbol;
+                            event.side = side;
+                            event.orderType = type;
+                            event.priceTicks = priceTicks;
+                            event.quantity = qty;
+                            event.timestampNs = System.nanoTime();
+                            snapshotEvent.sequence = event.sequence;
+                            snapshotEvent.clOrdId = event.clOrdId;
+                            snapshotEvent.symbol = event.symbol;
+                            snapshotEvent.side = event.side;
+                            snapshotEvent.orderType = event.orderType;
+                            snapshotEvent.priceTicks = event.priceTicks;
+                            snapshotEvent.quantity = event.quantity;
+                            snapshotEvent.timestampNs = event.timestampNs;
+                            ringBuffer.publish(seq);
+                            cursor.incrementAndGet();
+                            ringBuffer.setConsumerSequence(seq);
+                        }
 
                         OrderBook book = books.computeIfAbsent(symbol, OrderBook::new);
-                        var reports = book.match(event);
-                        ringBuffer.setConsumerSequence(seq);
+                        var reports = book.match(snapshotEvent);
 
                         StringBuilder resp = new StringBuilder("MATCH_OK " + reports.size() + "\n");
                         for (var r : reports) {
@@ -112,6 +124,9 @@ public final class DeltaJavaGatewayServer {
                         }
                         writer.write(resp.toString());
                         writer.flush();
+                    } else {
+                        writer.write("ERR ERR_MALFORMED_MATCH\n");
+                        writer.flush();
                     }
                 } else if (line.startsWith("CANCEL ")) {
                     String[] parts = line.split(" ");
@@ -121,6 +136,9 @@ public final class DeltaJavaGatewayServer {
                         OrderBook book = books.get(symbol);
                         boolean ok = (book != null) && book.cancel(clOrdId);
                         writer.write(ok ? "CANCEL_OK\n" : "CANCEL_REJECT\n");
+                        writer.flush();
+                    } else {
+                        writer.write("ERR ERR_MALFORMED_CANCEL\n");
                         writer.flush();
                     }
                 } else {

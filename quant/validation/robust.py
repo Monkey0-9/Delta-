@@ -146,6 +146,7 @@ def reality_check_pvalue(strategy: pd.Series, benchmark: pd.Series,
     if len(d) < 10:
         raise ValueError(f"reality check needs >= 10 finite differentials, got {len(d)}")
     obs = float(d.mean())
+    centered = d - obs
     rng = np.random.default_rng(seed)
     q = 1.0 / max(block, 1)
     cnt = 0
@@ -155,7 +156,7 @@ def reality_check_pvalue(strategy: pd.Series, benchmark: pd.Series,
             start = int(rng.integers(0, len(d)))
             L = int(rng.geometric(q))
             idx.extend([(start + j) % len(d) for j in range(L)])
-        sample = d[np.array(idx[:len(d)])]
+        sample = centered[np.array(idx[:len(d)])]
         if float(sample.mean()) >= obs:
             cnt += 1
     return float((cnt + 1) / (n_boot + 1))

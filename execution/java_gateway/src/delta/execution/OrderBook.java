@@ -48,10 +48,10 @@ public final class OrderBook {
         return ev;
     }
 
-    public List<OrderEvent> match(OrderEvent incoming) {
+    public synchronized List<OrderEvent> match(OrderEvent incoming) {
         reportScratch.clear();
         poolIdx = 0;
-        List<OrderEvent> executionReports = reportScratch;
+        List<OrderEvent> executionReports = new ArrayList<>();
         long remainingQty = incoming.quantity;
         byte side = incoming.side;
         long limitPrice = incoming.priceTicks;
@@ -77,11 +77,12 @@ public final class OrderBook {
                 resting.quantity -= fillQty;
 
                 // Execution report for incoming order
-                OrderEvent execIncoming = borrowReport();
+                OrderEvent execIncoming = new OrderEvent();
                 execIncoming.clOrdId = incoming.clOrdId;
                 execIncoming.symbol = this.symbol;
                 execIncoming.side = side;
                 execIncoming.priceTicks = price;
+                execIncoming.quantity = incoming.quantity;
                 execIncoming.filledQuantity = fillQty;
                 execIncoming.cumQuantity = incoming.quantity - remainingQty;
                 execIncoming.execType = (remainingQty == 0) ? (byte) 2 : (byte) 1; // 2=Fill, 1=Partial
@@ -90,11 +91,12 @@ public final class OrderBook {
                 executionReports.add(execIncoming);
 
                 // Execution report for resting order
-                OrderEvent execResting = borrowReport();
+                OrderEvent execResting = new OrderEvent();
                 execResting.clOrdId = resting.clOrdId;
                 execResting.symbol = this.symbol;
                 execResting.side = resting.side;
                 execResting.priceTicks = price;
+                execResting.quantity = resting.initialQuantity;
                 execResting.filledQuantity = fillQty;
                 execResting.cumQuantity = resting.initialQuantity - resting.quantity;
                 execResting.execType = (resting.quantity == 0) ? (byte) 2 : (byte) 1;
@@ -120,7 +122,7 @@ public final class OrderBook {
             sameSide.computeIfAbsent(limitPrice, k -> new ArrayList<>()).add(bookOrder);
             activeOrders.put(incoming.clOrdId, bookOrder);
 
-            OrderEvent ack = borrowReport();
+            OrderEvent ack = new OrderEvent();
             ack.clOrdId = incoming.clOrdId;
             ack.symbol = this.symbol;
             ack.side = side;
@@ -137,7 +139,7 @@ public final class OrderBook {
         return executionReports;
     }
 
-    public boolean cancel(String clOrdId) {
+    public synchronized boolean cancel(String clOrdId) {
         BookOrder order = activeOrders.remove(clOrdId);
         if (order == null) return false;
         TreeMap<Long, List<BookOrder>> map = (order.side == 1) ? bids : asks;

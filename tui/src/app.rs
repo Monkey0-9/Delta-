@@ -98,9 +98,12 @@ impl App {
                 self.state.ui.cursor_pos = self.state.ui.input_buffer.len();
             }
             Action::InputChar(c) => {
-                let pos = self.state.ui.cursor_pos.min(self.state.ui.input_buffer.len());
+                let mut pos = self.state.ui.cursor_pos.min(self.state.ui.input_buffer.len());
+                while pos > 0 && !self.state.ui.input_buffer.is_char_boundary(pos) {
+                    pos -= 1;
+                }
                 self.state.ui.input_buffer.insert(pos, c);
-                self.state.ui.cursor_pos += 1;
+                self.state.ui.cursor_pos = pos + c.len_utf8();
                 if let Some((_, _)) = crate::input::ContextCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos) {
                     self.state.ui.context_dropdown_open = true;
                     self.state.ui.context_selected_idx = 0;
@@ -116,11 +119,14 @@ impl App {
                 }
             }
             Action::Backspace => {
-                if self.state.ui.cursor_pos > 0 && !self.state.ui.input_buffer.is_empty() {
-                    let pos = self.state.ui.cursor_pos - 1;
-                    if pos < self.state.ui.input_buffer.len() {
-                        self.state.ui.input_buffer.remove(pos);
-                        self.state.ui.cursor_pos -= 1;
+                let mut pos = self.state.ui.cursor_pos.min(self.state.ui.input_buffer.len());
+                while pos > 0 && !self.state.ui.input_buffer.is_char_boundary(pos) {
+                    pos -= 1;
+                }
+                if pos > 0 && !self.state.ui.input_buffer.is_empty() {
+                    if let Some((prev, _)) = self.state.ui.input_buffer[..pos].char_indices().next_back() {
+                        self.state.ui.input_buffer.remove(prev);
+                        self.state.ui.cursor_pos = prev;
                     }
                 }
                 if let Some((_, _)) = crate::input::ContextCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos) {
@@ -132,19 +138,29 @@ impl App {
                 self.state.ui.slash_dropdown_open = crate::input::SlashCompleter::get_active_query(&self.state.ui.input_buffer, self.state.ui.cursor_pos).is_some();
             }
             Action::Delete => {
-                let pos = self.state.ui.cursor_pos;
+                let mut pos = self.state.ui.cursor_pos.min(self.state.ui.input_buffer.len());
+                while pos < self.state.ui.input_buffer.len() && !self.state.ui.input_buffer.is_char_boundary(pos) {
+                    pos += 1;
+                }
                 if pos < self.state.ui.input_buffer.len() {
                     self.state.ui.input_buffer.remove(pos);
+                    self.state.ui.cursor_pos = pos;
                 }
             }
             Action::CursorLeft => {
-                if self.state.ui.cursor_pos > 0 {
-                    self.state.ui.cursor_pos -= 1;
+                let pos = self.state.ui.cursor_pos.min(self.state.ui.input_buffer.len());
+                if pos > 0 {
+                    if let Some((prev, _)) = self.state.ui.input_buffer[..pos].char_indices().next_back() {
+                        self.state.ui.cursor_pos = prev;
+                    }
                 }
             }
             Action::CursorRight => {
-                if self.state.ui.cursor_pos < self.state.ui.input_buffer.len() {
-                    self.state.ui.cursor_pos += 1;
+                let pos = self.state.ui.cursor_pos.min(self.state.ui.input_buffer.len());
+                if pos < self.state.ui.input_buffer.len() {
+                    if let Some(ch) = self.state.ui.input_buffer[pos..].chars().next() {
+                        self.state.ui.cursor_pos = pos + ch.len_utf8();
+                    }
                 }
             }
             Action::CursorHome => {
@@ -345,27 +361,49 @@ impl App {
                     self.should_quit = true;
                 } else if text.starts_with("/order") || text.starts_with("/trade") || text.starts_with("/buy") || text.starts_with("/sell") {
                     let parts: Vec<&str> = text.split_whitespace().collect();
-                    let side = if text.starts_with("/sell") { "SELL" } else { "BUY" };
-                    let sym = if parts.len() > 1 && !parts[1].starts_with('/') {
-                        parts[1].to_uppercase()
-                    } else {
-                        self.state.market.active_symbol.clone()
-                    };
-                    let qty = if parts.len() > 2 {
-                        match parts[2].parse::<f64>() {
-                            Ok(q) if q > 0.0 => q,
-                            _ => {
-                                self.state.research.turns.push((
-                                    text.clone(),
-                                    "ORDER REQUIRES QUANTITY — usage: /order SYM SIDE QTY (no defaults; quote required).".into(),
-                                ));
-                                return;
-                            }
+                    let parsed: Option<(String, &'static str, f64)> = if text.starts_with("/buy") || text.starts_with("/sell") {
+                        let fixed_side = if text.starts_with("/sell") { "SELL" } else { "BUY" };
+                        if parts.len() == 2 {
+                            parts[1].parse::<f64>().ok().filter(|&q| q > 0.0).map(|q| {
+                                (self.state.market.active_symbol.clone(), fixed_side, q)
+                            })
+                        } else if parts.len() >= 3 {
+                            parts[2].parse::<f64>().ok().filter(|&q| q > 0.0).map(|q| {
+                                (parts[1].to_uppercase(), fixed_side, q)
+                            })
+                        } else {
+                            None
+                        }
+                    } else if parts.len() == 3 {
+                        // Shorthand `/order SYM QTY` defaults to BUY when parts[2] is numeric
+                        let sym = parts[1].to_uppercase();
+                        if sym == "BUY" || sym == "SELL" {
+                            None
+                        } else {
+                            parts[2].parse::<f64>().ok().filter(|&q| q > 0.0).map(|q| (sym, "BUY", q))
+                        }
+                    } else if parts.len() >= 4 {
+                        // Support both `/order SYM SIDE QTY` and `/order SIDE SYM QTY`
+                        let p1 = parts[1].to_uppercase();
+                        let p2 = parts[2].to_uppercase();
+                        if p2 == "BUY" || p2 == "SELL" {
+                            parts[3].parse::<f64>().ok().filter(|&q| q > 0.0).map(|q| {
+                                (p1, if p2 == "SELL" { "SELL" } else { "BUY" }, q)
+                            })
+                        } else if p1 == "BUY" || p1 == "SELL" {
+                            parts[3].parse::<f64>().ok().filter(|&q| q > 0.0).map(|q| {
+                                (p2, if p1 == "SELL" { "SELL" } else { "BUY" }, q)
+                            })
+                        } else {
+                            None
                         }
                     } else {
+                        None
+                    };
+                    let Some((sym, side, qty)) = parsed else {
                         self.state.research.turns.push((
                             text.clone(),
-                            "ORDER REQUIRES QUANTITY — usage: /order SYM SIDE QTY (no defaults; quote required).".into(),
+                            "ORDER REQUIRES SYMBOL, SIDE & QUANTITY — usage: /order SYM BUY|SELL QTY (or /buy SYM QTY, /sell SYM QTY; no silent BUY defaults).".into(),
                         ));
                         return;
                     };

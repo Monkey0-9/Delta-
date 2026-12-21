@@ -449,15 +449,15 @@ class MovingAverageCrossoverSignal(BaseSignal):
         short_ma = np.convolve(prices, np.ones(self.short_period)/self.short_period, mode='valid')
         long_ma = np.convolve(prices, np.ones(self.long_period)/self.long_period, mode='valid')
         
-        # Align arrays
+        # Align arrays: ma_k[j] corresponds to prices[j + k - 1]; first long_period values stay NaN
         signal = np.zeros(len(prices))
         signal[:self.long_period] = np.nan
-        
+
         for i in range(self.long_period, len(prices)):
-            short_idx = i - self.long_period
-            long_idx = i - self.long_period
-            
-            if short_idx < len(short_ma) and long_idx < len(long_ma):
+            short_idx = i - self.short_period + 1
+            long_idx = i - self.long_period + 1
+
+            if 0 <= short_idx < len(short_ma) and 0 <= long_idx < len(long_ma):
                 if short_ma[short_idx] > long_ma[long_idx]:
                     signal[i] = 1  # Bullish
                 elif short_ma[short_idx] < long_ma[long_idx]:

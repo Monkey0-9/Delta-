@@ -51,7 +51,7 @@ def require_dsr(sr: float, n_trials: int, T: int, skew: float, kurt: float, bar:
 
 def cpcv_splits(n_obs: int, n_partitions: int = 6, n_test: int = 2, embargo_pct: float = 0.01):
     """Combinatorial purged CV split generator: yield (train_idx, test_idx) over all
-    C(n_partitions, n_test) combos, purging train obs within embargo of any test obs."""
+    C(n_partitions, n_test) combos, purging train obs within embargo of each contiguous test block."""
     from itertools import combinations
     if n_obs < n_partitions or n_test >= n_partitions or n_partitions < 2:
         raise ValueError("bad CPCV geometry")
@@ -59,9 +59,15 @@ def cpcv_splits(n_obs: int, n_partitions: int = 6, n_test: int = 2, embargo_pct:
     embargo = max(1, int(n_obs * embargo_pct))
     for test_parts in combinations(range(n_partitions), n_test):
         test_idx = np.concatenate([bounds[i] for i in test_parts])
-        lo, hi = int(test_idx.min()), int(test_idx.max())
         train_idx = np.concatenate([bounds[i] for i in range(n_partitions) if i not in test_parts])
-        train_idx = train_idx[(train_idx < lo - embargo) | (train_idx > hi + embargo)]
+        mask = np.ones(train_idx.shape[0], dtype=bool)
+        for p in test_parts:
+            b = bounds[p]
+            if b.size == 0:
+                continue
+            lo, hi = int(b[0]), int(b[-1])
+            mask &= (train_idx < lo - embargo) | (train_idx > hi + embargo)
+        train_idx = train_idx[mask]
         if train_idx.size == 0:
             raise ValueError("embargo purged entire train set: widen data or shrink embargo")
         yield train_idx, test_idx
@@ -159,7 +165,12 @@ def evt_var_es(losses: np.ndarray, alpha: float = 0.99, u_quantile: float = 0.90
     xi, beta, _ = _gpd_mle(exc)
     N = L.size
     var = u + beta/xi*(((N/Nu)*(1-alpha))**(-xi) - 1) if abs(xi) > 1e-6 else u - beta*math.log((N/Nu)*(1-alpha))
-    es = var/(1-xi) + (beta - xi*u)/(1-xi)
+    if xi >= 1.0:
+        # Infinite theoretical mean under GPD when xi >= 1; fall back to empirical tail mean >= VaR
+        tail = L[L >= var]
+        es = float(tail.mean()) if tail.size > 0 else float(var)
+    else:
+        es = var/(1-xi) + (beta - xi*u)/(1-xi)
     return float(var), float(es)
 
 def stress_matrix(returns: np.ndarray, shocks: list[np.ndarray]) -> np.ndarray:

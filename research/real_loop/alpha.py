@@ -60,10 +60,11 @@ def score_symbol(feat: pd.DataFrame, fwd_days: int = 5) -> AlphaResult | None:
     if not comps:
         return None
     tot = sum(abs(v) for v in ics.values()) or 1.0
-    blended = sum(comps[g] * abs(ics.get(g, 0.0)) / tot for g in comps)
-    # scale to expected return: cross-sectional z * vol proxy * horizon
-    vol = float(f["vol_20d"].iloc[-1]) if "vol_20d" in f.columns else 0.02
-    vol = min(max(abs(vol), 0.002), 0.08)
+    # Weight by signed IC so negative-IC groups invert rather than bet wrong-way.
+    blended = sum(comps[g] * ics.get(g, 0.0) / tot for g in comps)
+    # Note: feat["vol_20d"] is z-scored, so convert to positive volatility proxy around 1.5% daily.
+    vol_z = float(f["vol_20d"].iloc[-1]) if "vol_20d" in f.columns else 0.0
+    vol = min(max(0.015 * (1.0 + 0.25 * vol_z), 0.005), 0.08)
     er = float(np.clip(blended * vol * np.sqrt(fwd_days) * 2.0, -0.08, 0.08))
     mean_ic = float(np.mean(list(ics.values()))) if ics else 0.0
     conf = float(min(0.9, max(0.3, 0.5 + abs(mean_ic) * 4 + min(abs(blended) * 0.4, 0.25))))

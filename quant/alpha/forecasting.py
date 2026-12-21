@@ -105,6 +105,8 @@ class LinearForecastModel(ForecastModel):
         self.coefficients: Optional[Dict[str, float]] = None
         self.intercept: float = 0.0
         self.std_error: float = 0.0
+        self._scaler: Any = None
+        self._feature_columns: List[str] = []
     
     def fit(self, X: pd.DataFrame, y: pd.Series) -> None:
         """Fit linear regression with L2 regularization"""
@@ -116,6 +118,8 @@ class LinearForecastModel(ForecastModel):
         
         scaler = StandardScaler()
         X_scaled = scaler.fit_transform(X_clean)
+        self._scaler = scaler
+        self._feature_columns = list(X_clean.columns)
         
         model = Ridge(alpha=self.l2_penalty)
         model.fit(X_scaled, y_clean)
@@ -149,6 +153,11 @@ class LinearForecastModel(ForecastModel):
             raise ValueError("Model must be fitted before prediction")
         
         X_clean = X.fillna(0)
+        if self._scaler is not None and self._feature_columns:
+            X_aligned = X_clean.reindex(columns=self._feature_columns, fill_value=0.0)
+            X_scaled = self._scaler.transform(X_aligned)
+            coef_vec = np.array([self.coefficients.get(c, 0.0) for c in self._feature_columns], dtype=float)
+            return X_scaled @ coef_vec + self.intercept
         prediction = np.zeros(len(X_clean))
         
         for feature, coef in self.coefficients.items():

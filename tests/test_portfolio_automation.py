@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-sys.path.insert(0, "tests")
+sys.path.append("tests")
 from test_automation_gate import _frame, _Router  # noqa: E402
 
 from delta_os.brain import DeltaBrain

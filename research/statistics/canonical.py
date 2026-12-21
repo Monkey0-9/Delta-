@@ -70,19 +70,24 @@ def cpcv_pbo(returns_panel: np.ndarray, n_partitions: int = 6,
 
 
 def _iter_cpcv(n_obs: int, n_partitions: int, n_test: int, embargo_pct: float):
-    """Yield feasible CPCV splits, skipping combos whose embargo purges the
-    entire train set (non-contiguous test blocks spanning the full range).
-    Skips are counted in the report — never silent in the manifest."""
+    """Yield feasible CPCV splits, purging train obs within embargo of each
+    contiguous test block (non-contiguous test blocks preserve interior train data)."""
     from itertools import combinations
     import numpy as _np
     bounds = _np.array_split(_np.arange(n_obs), n_partitions)
     embargo = max(1, int(n_obs * embargo_pct))
     for test_parts in combinations(range(n_partitions), n_test):
         test_idx = _np.concatenate([bounds[i] for i in test_parts])
-        lo, hi = int(test_idx.min()), int(test_idx.max())
         train_idx = _np.concatenate(
             [bounds[i] for i in range(n_partitions) if i not in test_parts])
-        train_idx = train_idx[(train_idx < lo - embargo) | (train_idx > hi + embargo)]
+        mask = _np.ones(train_idx.shape[0], dtype=bool)
+        for p in test_parts:
+            b = bounds[p]
+            if b.size == 0:
+                continue
+            lo, hi = int(b[0]), int(b[-1])
+            mask &= (train_idx < lo - embargo) | (train_idx > hi + embargo)
+        train_idx = train_idx[mask]
         if train_idx.size == 0:
             yield None  # sentinel: infeasible combo
         else:

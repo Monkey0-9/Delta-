@@ -109,35 +109,38 @@ class L3Book:
             self._cancel(ev.order_id)
             return []
         if ev.kind == "REPLACE":
-            self.replace(ev)
-            return []
+            return self.replace_with_fills(ev)
         if ev.kind == "EXPIRE":
             self._cancel(ev.order_id)
             return []
         return []
 
-    def replace(self, ev: L3Event) -> bool:
-        """Venue-policy-aware cancel/replace. Returns False if order unknown."""
+    def replace_with_fills(self, ev: L3Event) -> list[Fill]:
+        """Venue-policy-aware cancel/replace returning any immediate fills."""
         loc = self._idx.get(ev.order_id)
         if not loc:
-            return False
+            return []
         old_price, old_side = loc
         if self.policy in (ReplacePriorityPolicy.LOSE_PRIORITY,
                            ReplacePriorityPolicy.NEW_PRIORITY):
             self._cancel(ev.order_id)
-            self._add(ev)
-            return True
-        # RETAIN_IF_DECREASE
+            return self._add(ev)
         if ev.side == old_side and ev.price == old_price:
             q = self._book(old_side).get(old_price, [])
             for r in q:
                 if r.order_id == ev.order_id:
                     if ev.qty <= r.qty:
                         r.qty = ev.qty  # in-place: priority retained
-                        return True
+                        return []
                     break
         self._cancel(ev.order_id)
-        self._add(ev)
+        return self._add(ev)
+
+    def replace(self, ev: L3Event) -> bool:
+        """Venue-policy-aware cancel/replace. Returns False if order unknown."""
+        if ev.order_id not in self._idx:
+            return False
+        self.replace_with_fills(ev)
         return True
 
     def _book(self, side: str) -> dict:
@@ -163,8 +166,12 @@ class L3Book:
         if not loc:
             return False
         price, side = loc
-        q = self._book(side).get(price, [])
-        self._book(side)[price] = [r for r in q if r.order_id != oid]
+        book = self._book(side)
+        q = [r for r in book.get(price, []) if r.order_id != oid]
+        if q:
+            book[price] = q
+        else:
+            book.pop(price, None)
         return True
 
     def _match(self, side: str, price: Decimal, qty: Decimal, taker: str, ts_ns: int, *, limit: bool) -> list[Fill]:
@@ -198,8 +205,10 @@ class L3Book:
         return list(self._fills)
 
     def top(self) -> dict:
-        bid = max(self._bids) if self._bids else None
-        ask = min(self._asks) if self._asks else None
+        valid_bids = [p for p, q in self._bids.items() if q]
+        valid_asks = [p for p, q in self._asks.items() if q]
+        bid = max(valid_bids) if valid_bids else None
+        ask = min(valid_asks) if valid_asks else None
         return {"bid": bid, "ask": ask}
 
 

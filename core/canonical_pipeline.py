@@ -1146,6 +1146,14 @@ class CanonicalInstitutionalPipeline:
         self.log_audit("CYCLE_START", {"symbols": list(symbols), "start_time": cycle_start.isoformat(),
                                        "decision_path": path})
 
+        kill_reason = self._kill_block_reason()
+        if kill_reason is not None:
+            self._audit_event("CYCLE_BLOCKED", {
+                "reason": kill_reason, "decision_path": path,
+                "start_time": cycle_start.isoformat()})
+            return self._blocked_cycle_result(
+                list(symbols), kill_reason, path, cycle_start)
+
         # Step 1: Real Market Data & PIT (gated before any decision)
         bars_map: dict[str, pd.DataFrame] = {}
         blocked_reason: str | None = None

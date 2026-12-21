@@ -36,6 +36,7 @@ class RealtimeRiskMonitor:
         self._kill = kill_switch
         self._order_ts: list[float] = []
         self._positions: dict[str, float] = {}
+        self._last_prices: dict[str, float] = {}
         self._realized: float = 0.0
         self._day: str = datetime.now(timezone.utc).date().isoformat()
         self._audit: list[TripRecord] = []
@@ -56,7 +57,15 @@ class RealtimeRiskMonitor:
         self._audit_write(rule, detail, actor="monitor")
         if self._kill is not None:
             try:
-                self._kill.activate()
+                if hasattr(self._kill, "glob") and hasattr(self._kill.glob, "activate"):
+                    self._kill.glob.activate(actor="realtime_monitor")
+                else:
+                    self._kill.activate(actor="realtime_monitor")
+            except TypeError:
+                try:
+                    self._kill.activate()
+                except Exception:
+                    pass
             except Exception:
                 pass
 
@@ -77,8 +86,12 @@ class RealtimeRiskMonitor:
     def on_fill(self, symbol: str, signed_qty: float, price: float,
                 realized_delta: float = 0.0) -> bool:
         self._positions[symbol] = self._positions.get(symbol, 0.0) + signed_qty
+        self._last_prices[symbol] = float(price)
         self._realized += realized_delta
-        gross = sum(abs(q) * price for q in self._positions.values())
+        gross = sum(
+            abs(q) * self._last_prices.get(sym, price)
+            for sym, q in self._positions.items()
+        )
         if gross > self.max_gross_position:
             self._trip("gross_position", f"{gross:,.0f} > {self.max_gross_position:,.0f}")
             return False

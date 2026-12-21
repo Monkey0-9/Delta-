@@ -126,29 +126,21 @@ class AlmgrenChrissImpact(MarketImpactModel):
         """
         Calculate Almgren-Chriss impact.
         """
-        # Calculate square root of participation rate
-        sqrt_participation = math.sqrt(participation_rate)
-        
-        # Calculate volatility factor
-        vol_factor = self.params.volatility * math.sqrt(self.params.avg_daily_volume)
-        
-        # Permanent impact (linear in participation rate)
-        permanent_impact = (
-            self.params.permanent_impact_coef * 
-            vol_factor * 
-            participation_rate
+        # Dimensionally consistent Almgren-Chriss impact in return/bps space:
+        # Permanent ~ gamma * sigma * participation; Temporary ~ eta * sigma * sqrt(participation)
+        sqrt_participation = math.sqrt(max(0.0, participation_rate))
+        permanent_impact_bps = (
+            self.params.permanent_impact_coef
+            * self.params.volatility
+            * participation_rate
+            * 10000
         )
-        
-        # Temporary impact (square root of participation rate)
-        temporary_impact = (
-            self.params.temporary_impact_coef * 
-            vol_factor * 
-            sqrt_participation
+        temporary_impact_bps = (
+            self.params.temporary_impact_coef
+            * self.params.volatility
+            * sqrt_participation
+            * 10000
         )
-        
-        # Convert to basis points
-        permanent_impact_bps = permanent_impact / current_price * 10000
-        temporary_impact_bps = temporary_impact / current_price * 10000
         
         # Total impact
         total_impact_bps = permanent_impact_bps + temporary_impact_bps

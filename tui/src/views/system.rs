@@ -81,6 +81,17 @@ fn render_subsystems_panel(frame: &mut Frame, area: Rect, state: &ApplicationSta
         Span::styled(format!(" {} ", state.system.info.market_data_status), InstitutionalTheme::pill_amber())
     };
 
+    let broker_badge = if state.system.bridge_connected {
+        Span::styled(" ARMED ", InstitutionalTheme::pill_green())
+    } else {
+        Span::styled(" UNPROBED ", InstitutionalTheme::pill_amber())
+    };
+    let gw_badge = if state.system.bridge_connected {
+        Span::styled(" READY ", InstitutionalTheme::pill_green())
+    } else {
+        Span::styled(" OFFLINE ", InstitutionalTheme::pill_amber())
+    };
+
     let lines = vec![
         Line::from(vec![
             Span::styled("Market Data Router: ", InstitutionalTheme::text_secondary()),
@@ -90,14 +101,14 @@ fn render_subsystems_panel(frame: &mut Frame, area: Rect, state: &ApplicationSta
         ]),
         Line::from(vec![
             Span::styled("  └ Tri-Tier Failover: ", InstitutionalTheme::text_muted()),
-            Span::raw("Direct DMA / WebSocket → Polling REST → Synthetic Local Cache"),
+            Span::raw("Direct DMA / WebSocket → Polling REST → Local Cache"),
         ]),
         Line::from(vec![Span::raw("")]),
         Line::from(vec![
             Span::styled("Broker Adapter: ", InstitutionalTheme::text_secondary()),
             Span::styled(&state.system.info.broker_connection, InstitutionalTheme::bold()),
             Span::raw("  "),
-            Span::styled(" ARMED ", InstitutionalTheme::pill_green()),
+            broker_badge,
         ]),
         Line::from(vec![
             Span::styled("  └ Mode: ", InstitutionalTheme::text_muted()),
@@ -109,7 +120,7 @@ fn render_subsystems_panel(frame: &mut Frame, area: Rect, state: &ApplicationSta
             Span::styled("Model Gateway: ", InstitutionalTheme::text_secondary()),
             Span::styled(&state.system.info.model_gateway, InstitutionalTheme::bold()),
             Span::raw("  "),
-            Span::styled(" READY ", InstitutionalTheme::pill_green()),
+            gw_badge,
         ]),
         Line::from(vec![
             Span::styled("  └ Active Gateway: ", InstitutionalTheme::text_muted()),
@@ -155,7 +166,7 @@ fn render_infrastructure_panel(frame: &mut Frame, area: Rect, state: &Applicatio
         Line::from(vec![
             Span::styled("  └ Revenge Trading Guard: ", InstitutionalTheme::text_muted()),
             Span::styled("ACTIVE", InstitutionalTheme::pill_green()),
-            Span::raw("   Max Loss Cooldown: 15 min"),
+            Span::raw("   Max Loss Cooldown: 30 min"),
         ]),
         Line::from(vec![Span::raw("")]),
         Line::from(vec![

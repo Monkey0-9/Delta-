@@ -188,7 +188,7 @@ class CorporateActionHandler:
             raise ValueError(
                 "price_date is required for split adjustment (pass allow_unbounded=True to override)"
             )
-        as_of_date = as_of.date()
+        as_of_date = as_of.astimezone(timezone.utc).date()
         if price_date is not None and price_date > as_of_date:
             raise ValueError("price_date cannot be after as_of")
 
@@ -227,7 +227,7 @@ class CorporateActionHandler:
             raise ValueError(
                 "price_date is required for split adjustment (pass allow_unbounded=True to override)"
             )
-        as_of_date = as_of.date()
+        as_of_date = as_of.astimezone(timezone.utc).date()
         if price_date is not None and price_date > as_of_date:
             raise ValueError("price_date cannot be after as_of")
 
@@ -266,7 +266,7 @@ class CorporateActionHandler:
         Returns:
             Total dividend amount
         """
-        as_of_date = as_of.date()
+        as_of_date = as_of.astimezone(timezone.utc).date()
         
         # Get relevant dividends
         actions = self._available_actions(symbol, as_of)
@@ -290,7 +290,7 @@ class CorporateActionHandler:
         Returns:
             Correct symbol for as-of date
         """
-        as_of_date = as_of.date()
+        as_of_date = as_of.astimezone(timezone.utc).date()
         
         # Get relevant symbol changes
         actions = self._available_actions(symbol, as_of)

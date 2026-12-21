@@ -14,7 +14,14 @@ class Factor:
 
 def zscore(
     series: pd.Series,
+    *,
+    causal: bool = True,
 ) -> pd.Series:
+    if causal:
+        mean = series.expanding(min_periods=2).mean()
+        std = series.expanding(min_periods=2).std(ddof=0)
+        out = (series - mean) / std.replace(0.0, np.nan)
+        return out.replace([np.inf, -np.inf], np.nan).fillna(0.0)
 
     mean = series.mean()
     std = series.std(ddof=0)

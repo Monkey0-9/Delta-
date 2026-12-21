@@ -40,8 +40,12 @@ pub fn render_header(frame: &mut Frame, area: Rect, state: &ApplicationState) {
         ]
     };
 
-    let mkt_status_str = if state.market.market_status == "OPEN" || state.market.market_status.is_empty() {
+    let mkt_status_str = if state.market.market_status == "OPEN"
+        || state.market.market_status.contains("REGULAR HOURS (OPEN)")
+    {
         "LIVE"
+    } else if state.market.market_status.is_empty() {
+        "UNAVAILABLE"
     } else {
         &state.market.market_status
     };
@@ -50,6 +54,17 @@ pub fn render_header(frame: &mut Frame, area: Rect, state: &ApplicationState) {
         ThemeColors::POSITIVE
     } else {
         ThemeColors::TEXT_MUTED
+    };
+
+    let data_status_str = if state.system.info.market_data_status.is_empty() {
+        "UNAVAILABLE"
+    } else {
+        &state.system.info.market_data_status
+    };
+    let data_color = match data_status_str.to_uppercase().as_str() {
+        "CONNECTED" | "HEALTHY" | "READY" | "LIVE" => ThemeColors::POSITIVE,
+        "UNAVAILABLE" | "UNKNOWN" => ThemeColors::TEXT_MUTED,
+        _ => ThemeColors::WARNING,
     };
 
     let risk_color = if state.risk.killswitch_halted {
@@ -76,7 +91,7 @@ pub fn render_header(frame: &mut Frame, area: Rect, state: &ApplicationState) {
         Span::raw("   "),
         Span::styled("● ", Style::default().fg(ThemeColors::ACCENT)),
         Span::styled("DATA ", ThemeStyles::secondary_text()),
-        Span::styled("HEALTHY", ThemeStyles::positive().add_modifier(Modifier::BOLD)),
+        Span::styled(data_status_str, Style::default().fg(data_color).add_modifier(Modifier::BOLD)),
         Span::raw("   "),
         Span::styled("│", ThemeStyles::muted_text()),
         Span::raw("   "),

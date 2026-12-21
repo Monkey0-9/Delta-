@@ -158,35 +158,10 @@ class NewsCatalystEngine:
                         "source": "Google News RSS",
                         "type": str(cats[0]) if cats else "MACRO",
                         "url": str(item.get("link") or ""),
-                        "ts": now_iso,
+                        "ts": str(item.get("published") or now_iso),
                     })
             except Exception:
                 pass
-
-            if not raw_stream:
-                try:
-                    import yfinance as yf
-
-                    from data.providers.institutional_feed import sanitize_news_headline
-                    from delta_os.data_router import catalyst_tags
-
-                    for entry in (yf.Ticker(sym).news or [])[: max(limit * 2, 10)]:
-                        content = entry.get("content") if isinstance(entry.get("content"), dict) else entry
-                        title = sanitize_news_headline(content.get("title", ""))
-                        if not title:
-                            continue
-                        cats, _ = catalyst_tags(title)
-                        pub = (content.get("provider") or {}).get("displayName") if isinstance(content.get("provider"), dict) else content.get("publisher")
-                        link = (content.get("canonicalUrl") or {}).get("url") if isinstance(content.get("canonicalUrl"), dict) else content.get("link")
-                        raw_stream.append({
-                            "headline": title,
-                            "source": str(pub or "Yahoo Finance"),
-                            "type": cats[0] if cats else "MACRO",
-                            "url": str(link or ""),
-                            "ts": str(content.get("pubDate") or now_iso),
-                        })
-                except Exception:
-                    return [], 0
 
         verified_catalysts: List[OsintNewsItem] = []
         clickbait_count = 0

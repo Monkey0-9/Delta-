@@ -111,7 +111,7 @@ def test_trade_yes_flag_never_prompts(monkeypatch):
     interactive prompt (the ticket already confirmed)."""
     import sys
 
-    sys.path.insert(0, "tests")
+    sys.path.append("tests")
     from test_automation_gate import _frame, _Router
 
     from delta_os.repl import Terminal

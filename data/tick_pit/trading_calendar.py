@@ -146,11 +146,20 @@ class TradingCalendar:
         return self.open_utc <= t <= self.session_close_utc(d)
 
     def is_open_at(self, ts) -> bool:
-        """PIT helper: timezone-aware datetime -> session check in UTC."""
+        """PIT helper: timezone-aware datetime -> DST-aware session check."""
         import datetime as _dt
+        from zoneinfo import ZoneInfo
 
         if ts.tzinfo is None:
             raise ValueError("is_open_at requires a timezone-aware timestamp (PIT safety).")
+        if self.venue.upper() in ("XNYS", "NYSE", "XNAS", "NASDAQ"):
+            loc = ts.astimezone(ZoneInfo("America/New_York"))
+            d = loc.date()
+            if not self.is_trading_day(d):
+                return False
+            t = loc.timetz().replace(tzinfo=None)
+            close_et = time(13, 0) if self.is_half_day(d) else time(16, 0)
+            return time(9, 30) <= t <= close_et
         u = ts.astimezone(_dt.timezone.utc)
         return self.is_open(u.date(), u.timetz().replace(tzinfo=None))
 

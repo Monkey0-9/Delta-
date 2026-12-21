@@ -29,7 +29,7 @@ def objective(w: list[float], alpha: list[float], cov: list[list[float]],
     ret = sum(a * x for a, x in zip(alpha, w))
     risk = 0.5 * risk_aversion * sum(w[i] * w[j] * cov[i][j] for i in range(n) for j in range(n))
     tc = sum(abs(x) * costs.tcost_bps / 1e4 for x in w)
-    imp = sum(costs.impact_gamma * (abs(x) / max(adv, 1e-9)) ** 1.5 for x, adv in zip(w, adv_frac))
+    imp = sum((costs.impact_gamma / 1e4) * (abs(x) / max(adv, 1e-9)) ** 1.5 for x, adv in zip(w, adv_frac))
     liq = costs.liq_penalty * sum((abs(x) / max(adv, 1e-9)) ** 2 for x, adv in zip(w, adv_frac))
     conc = costs.conc_penalty * sum(x * x for x in w)
     return ret - risk - tc - imp - liq - conc

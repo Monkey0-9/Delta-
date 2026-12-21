@@ -271,9 +271,20 @@ def news_sentiment(query: str, timeout_s: float = 10.0, limit: int = 10) -> dict
     except Exception as exc:
         raise RuntimeError(f"news unavailable: {exc}") from exc
     seen, items = set(), []
+    from email.utils import parsedate_to_datetime as _parse_rss_dt
     for it in root.iter("item"):
         title = (it.findtext("title") or "").strip()
         link = (it.findtext("link") or "").strip()
+        pub_raw = (it.findtext("pubDate") or "").strip()
+        pub_iso = None
+        if pub_raw:
+            try:
+                dt = _parse_rss_dt(pub_raw)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=timezone.utc)
+                pub_iso = dt.astimezone(timezone.utc).isoformat()
+            except Exception:
+                pub_iso = None
         key = hashlib.sha256(re.sub(r"\s+", " ", title).lower().encode()).hexdigest()
         if not title or key in seen:
             continue
@@ -286,9 +297,9 @@ def news_sentiment(query: str, timeout_s: float = 10.0, limit: int = 10) -> dict
         tickers = sorted(set(re.findall(r"\$([A-Z]{1,5})\b", title)))
         badge = "[BULLISH]" if pol > 0.15 else ("[BEARISH]" if pol < -0.15 else "[NEUTRAL]")
         cats, clickbait = catalyst_tags(title)
-        items.append({"title": title, "link": link, "polarity": round(pol, 3),
-                      "badge": badge, "tickers": tickers, "catalysts": cats,
-                      "clickbait": clickbait})
+        items.append({"title": title, "link": link, "published": pub_iso,
+                      "polarity": round(pol, 3), "badge": badge, "tickers": tickers,
+                      "catalysts": cats, "clickbait": clickbait})
         if len(items) >= limit:
             break
     if not items:

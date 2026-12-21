@@ -1,7 +1,7 @@
 """P4: forecast/regime honesty envelope + guarded detector consult."""
 import sys
 
-sys.path.insert(0, "tests")
+sys.path.append("tests")
 from test_automation_gate import _frame, _Router  # noqa: E402
 
 from delta_os.brain import DeltaBrain

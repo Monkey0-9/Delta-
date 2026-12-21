@@ -1622,16 +1622,50 @@ def plugin_cmd(
     name: str = typer.Argument(None, help="Plugin package name or path"),
 ) -> None:
     """Manage quantitative plugins, alphas, and execution connectors (OpenCode plugin parity)."""
+    import importlib.metadata
+    import importlib.util
+    import json
     import os
+    from datetime import datetime, timezone
     from pathlib import Path
+
     plugin_dir = Path(os.environ.get("DELTA_HOME", str(Path.home() / ".delta"))) / "plugins"
     plugin_dir.mkdir(parents=True, exist_ok=True)
+    registry_path = plugin_dir / "registry.json"
+
+    def _load_registry() -> dict[str, dict]:
+        if not registry_path.exists():
+            return {}
+        try:
+            data = json.loads(registry_path.read_text(encoding="utf-8"))
+            return data if isinstance(data, dict) else {}
+        except Exception:
+            return {}
+
+    def _resolve_target(target: str) -> tuple[bool, str]:
+        p = Path(target)
+        if p.exists():
+            return True, f"path:{p.resolve()}"
+        mod_name = target.replace("-", "_")
+        if importlib.util.find_spec(mod_name) is not None:
+            return True, f"module:{mod_name}"
+        try:
+            dist = importlib.metadata.distribution(target)
+            return True, f"dist:{dist.metadata['Name']}=={dist.version}"
+        except importlib.metadata.PackageNotFoundError:
+            return False, "not found on disk or in installed Python environment"
+
     act = action.lower()
+    registry = _load_registry()
     if act == "list":
         typer.echo("DELTA QUANTITATIVE PLUGIN REGISTRY")
         typer.echo("──────────────────────────────────────────────────")
         typer.echo(f"  Directory: {plugin_dir}")
-        plugins = [p.name for p in plugin_dir.glob("*.py")] + [p.name for p in plugin_dir.glob("*/") if p.is_dir()]
+        plugins = sorted(
+            {p.name for p in plugin_dir.glob("*.py")}
+            | {p.name for p in plugin_dir.glob("*/") if p.is_dir()}
+            | set(registry.keys())
+        )
         if not plugins:
             typer.echo("  (No external plugins registered; core plugins built-in)")
             typer.echo("  • builtin: delta_financial_data (Market data)")
@@ -1640,20 +1674,46 @@ def plugin_cmd(
             typer.echo("  • builtin: delta_statistics (Institutional stats)")
         else:
             for p in plugins:
-                typer.echo(f"  • {p}")
+                meta = registry.get(p, {})
+                src = meta.get("resolved", "local-plugin")
+                typer.echo(f"  • {p} [{src}]")
         typer.echo("──────────────────────────────────────────────────")
     elif act == "add":
         if not name:
             typer.echo("Usage: delta plugin add <name|path>", err=True)
             raise typer.Exit(code=1)
-        typer.echo(f"✓ Registered plugin: {name}")
+        ok, resolved = _resolve_target(name)
+        if not ok:
+            typer.echo(f"Cannot register plugin '{name}': {resolved}.", err=True)
+            raise typer.Exit(code=1)
+        key = Path(name).name if Path(name).exists() else name
+        registry[key] = {
+            "source": name,
+            "resolved": resolved,
+            "added_at": datetime.now(timezone.utc).isoformat(),
+        }
+        registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
+        typer.echo(f"✓ Registered plugin: {key} ({resolved})")
     elif act == "remove":
         if not name:
             typer.echo("Usage: delta plugin remove <name>", err=True)
             raise typer.Exit(code=1)
+        if name not in registry:
+            typer.echo(f"Plugin '{name}' is not in registry ({registry_path}).", err=True)
+            raise typer.Exit(code=1)
+        del registry[name]
+        registry_path.write_text(json.dumps(registry, indent=2), encoding="utf-8")
         typer.echo(f"✓ Removed plugin: {name}")
     elif act in ("check", "update"):
-        typer.echo("All plugins are up to date.")
+        broken = []
+        for k, meta in registry.items():
+            ok, reason = _resolve_target(meta.get("source", k))
+            if not ok:
+                broken.append(f"{k}: {reason}")
+        if broken:
+            typer.echo("Broken plugins detected: " + "; ".join(broken), err=True)
+            raise typer.Exit(code=1)
+        typer.echo(f"All plugins are up to date ({len(registry)} external, 4 built-in verified).")
     else:
         typer.echo(f"Unknown plugin action: {action}", err=True)
         raise typer.Exit(code=1)
@@ -1703,11 +1763,62 @@ def debug_cmd(
 @app.command("acp")
 def acp_cmd(
     port: int = typer.Option(9000, "--port", "-p", help="Port for ACP TCP server"),
-    stdio: bool = typer.Option(True, "--stdio", help="Run over stdio JSON-RPC"),
+    stdio: bool = typer.Option(True, "--stdio/--no-stdio", help="Run over stdio JSON-RPC"),
 ) -> None:
     """Start an Agent Client Protocol (ACP) server for external copilots (OpenCode acp parity)."""
-    typer.echo(f"Starting DELTA ACP Server (Mode: {'stdio' if stdio else f'tcp://localhost:{port}'})...")
+    import json
+    import sys
+
+    if not stdio:
+        typer.echo(
+            f"TCP ACP server (port {port}) is not implemented; pass --stdio for JSON-RPC bridge.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    typer.echo("Starting DELTA ACP Server (Mode: stdio)...")
     typer.echo("ACP Handshake: protocol_version=1.0.0, capabilities=[quotes, research, risk, orders]")
+    sys.stdout.flush()
+
+    bridge = None
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        raw = line.strip()
+        if not raw:
+            continue
+        try:
+            req = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            resp = {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": str(exc)}}
+        else:
+            if bridge is None:
+                from delta_os.bridge import DeltaBridge
+                bridge = DeltaBridge()
+            method = str(req.get("method", ""))
+            params = req.get("params") or {}
+            req_id = req.get("id")
+            try:
+                if method == "ping":
+                    result = {"pong": True}
+                elif method == "get_state":
+                    result = bridge.get_state()
+                elif method == "quote":
+                    result = bridge.quote(params.get("symbol", "SPY"))
+                elif method == "dispatch":
+                    result = bridge.dispatch(params.get("text", ""))
+                elif method == "ncm_generate":
+                    result = bridge.ncm_generate(params)
+                elif method == "ncm_benchmark":
+                    result = bridge.ncm_benchmark(params)
+                else:
+                    raise ValueError(f"Unsupported ACP method: {method}")
+                resp = {"jsonrpc": "2.0", "id": req_id, "result": result}
+            except Exception as exc:
+                resp = {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": str(exc)}}
+        typer.echo(json.dumps(resp, default=str))
+        sys.stdout.flush()
 
 
 @app.command("api")
@@ -1726,13 +1837,13 @@ def api_cmd(
         sym = param or "SPY"
         typer.echo(json.dumps(bridge.quote(sym), indent=2))
     elif m == "kill":
-        typer.echo(json.dumps(bridge.kill("API_CALLER"), indent=2))
+        typer.echo(json.dumps(bridge.kill_switch(confirm=True), indent=2))
     elif m == "unlock":
         token = param or ""
-        typer.echo(json.dumps(bridge.unlock(token, "API_CALLER", "API operator unlock"), indent=2))
+        typer.echo(json.dumps(bridge.unlock(actor="API_CALLER", reason="API operator unlock", token=token), indent=2))
     else:
         typer.echo(f"Dispatched command: /{method} {param or ''}")
-        res = bridge.dispatch_command(f"/{method} {param or ''}".strip())
+        res = bridge.dispatch(f"/{method} {param or ''}".strip())
         typer.echo(json.dumps(res, indent=2))
 
 

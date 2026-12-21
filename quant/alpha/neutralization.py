@@ -365,6 +365,25 @@ class AlphaNeutralizer:
         
         return neutralized
     
+    def _subtract_linear_fit(
+        self,
+        alpha: pd.Series,
+        X: np.ndarray,
+    ) -> pd.Series:
+        """Fit OLS on finite rows only and preserve NaNs on unmeasured rows."""
+        y = alpha.values.astype(float)
+        X_arr = np.asarray(X, dtype=float)
+        if X_arr.ndim == 1:
+            X_arr = X_arr.reshape(-1, 1)
+        mask = ~np.isnan(X_arr).any(axis=1) & ~np.isnan(y)
+        if int(mask.sum()) < self._config.min_observations:
+            return alpha
+        model = LinearRegression()
+        model.fit(X_arr[mask], y[mask])
+        pred = np.full(len(y), np.nan, dtype=float)
+        pred[mask] = model.predict(X_arr[mask])
+        return alpha - pd.Series(pred, index=alpha.index)
+
     def _neutralize_beta(
         self,
         alpha: pd.Series,
@@ -373,25 +392,8 @@ class AlphaNeutralizer:
         """Neutralize market beta."""
         if "beta" not in factor_matrix.columns:
             return alpha
-        
-        beta = factor_matrix["beta"]
-        
-        # Regress alpha on beta
-        model = LinearRegression()
-        X = beta.values.reshape(-1, 1)
-        y = alpha.values
-        
-        mask = ~np.isnan(X.flatten()) & ~np.isnan(y)
-        if mask.sum() < self._config.min_observations:
-            return alpha
-        
-        model.fit(X[mask], y[mask])
-        
-        # Remove beta exposure
-        neutralized = alpha - model.predict(X)
-        
-        return neutralized
-    
+        return self._subtract_linear_fit(alpha, factor_matrix["beta"].values)
+
     def _neutralize_volatility(
         self,
         alpha: pd.Series,
@@ -400,25 +402,8 @@ class AlphaNeutralizer:
         """Neutralize volatility."""
         if "volatility" not in factor_matrix.columns:
             return alpha
-        
-        volatility = factor_matrix["volatility"]
-        
-        # Regress alpha on volatility
-        model = LinearRegression()
-        X = volatility.values.reshape(-1, 1)
-        y = alpha.values
-        
-        mask = ~np.isnan(X.flatten()) & ~np.isnan(y)
-        if mask.sum() < self._config.min_observations:
-            return alpha
-        
-        model.fit(X[mask], y[mask])
-        
-        # Remove volatility exposure
-        neutralized = alpha - model.predict(X)
-        
-        return neutralized
-    
+        return self._subtract_linear_fit(alpha, factor_matrix["volatility"].values)
+
     def _neutralize_size(
         self,
         alpha: pd.Series,
@@ -427,25 +412,8 @@ class AlphaNeutralizer:
         """Neutralize size (market cap)."""
         if "size" not in factor_matrix.columns:
             return alpha
-        
-        size = factor_matrix["size"]
-        
-        # Regress alpha on size
-        model = LinearRegression()
-        X = size.values.reshape(-1, 1)
-        y = alpha.values
-        
-        mask = ~np.isnan(X.flatten()) & ~np.isnan(y)
-        if mask.sum() < self._config.min_observations:
-            return alpha
-        
-        model.fit(X[mask], y[mask])
-        
-        # Remove size exposure
-        neutralized = alpha - model.predict(X)
-        
-        return neutralized
-    
+        return self._subtract_linear_fit(alpha, factor_matrix["size"].values)
+
     def _neutralize_factors(
         self,
         alpha: pd.Series,
@@ -454,30 +422,11 @@ class AlphaNeutralizer:
         """Neutralize specified factors."""
         if factor_matrix.empty:
             return alpha
-        
-        # Select factor columns
         factor_cols = [col for col in factor_matrix.columns if col != "market"]
         if not factor_cols:
             return alpha
-        
-        X = factor_matrix[factor_cols].values
-        y = alpha.values
-        
-        mask = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
-        if mask.sum() < self._config.min_observations:
-            return alpha
-        
-        model = LinearRegression()
-        model.fit(X[mask], y[mask])
-        
-        # Remove factor exposures
-        neutralized = alpha - pd.Series(
-            model.predict(X),
-            index=alpha.index
-        )
-        
-        return neutralized
-    
+        return self._subtract_linear_fit(alpha, factor_matrix[factor_cols].values)
+
     def _orthogonalize(
         self,
         alpha: pd.Series,
@@ -486,21 +435,19 @@ class AlphaNeutralizer:
         """Orthogonalize alpha against factors."""
         if factor_matrix.empty:
             return alpha
-        
-        # Gram-Schmidt orthogonalization
+
+        # Gram-Schmidt orthogonalization over valid overlapping rows
         orthogonalized = alpha.copy()
-        
         for factor_col in factor_matrix.columns:
             factor = factor_matrix[factor_col]
-            
-            # Project alpha onto factor
-            projection = (orthogonalized * factor).sum() / (factor ** 2).sum()
-            
-            # Remove projection
+            denom = float((factor ** 2).sum(skipna=True))
+            if not np.isfinite(denom) or denom <= 1e-12:
+                continue
+            projection = float((orthogonalized * factor).sum(skipna=True)) / denom
             orthogonalized = orthogonalized - projection * factor
-        
+
         return orthogonalized
-    
+
     def _residualize(
         self,
         alpha: pd.Series,
@@ -509,24 +456,7 @@ class AlphaNeutralizer:
         """Residualize alpha against factors."""
         if factor_matrix.empty:
             return alpha
-        
-        X = factor_matrix.values
-        y = alpha.values
-        
-        mask = ~np.isnan(X).any(axis=1) & ~np.isnan(y)
-        if mask.sum() < self._config.min_observations:
-            return alpha
-        
-        model = LinearRegression()
-        model.fit(X[mask], y[mask])
-        
-        # Return residuals
-        residuals = pd.Series(
-            y - model.predict(X),
-            index=alpha.index
-        )
-        
-        return residuals
+        return self._subtract_linear_fit(alpha, factor_matrix.values)
     
     def _winsorize(self, alpha: pd.Series, threshold: float) -> pd.Series:
         """Winsorize alpha values."""
@@ -560,15 +490,16 @@ class AlphaNeutralizer:
         
         for factor_col in factor_matrix.columns:
             factor = factor_matrix[factor_col]
-            
-            # Calculate correlation (handle NaN)
-            try:
-                correlation = neutralized_alpha.corr(factor)
-                if not np.isnan(correlation):
-                    exposures[factor_col] = float(correlation)
-            except Exception:
-                # Skip if correlation calculation fails
-                pass
+            aligned = pd.concat([neutralized_alpha, factor], axis=1).dropna()
+            if len(aligned) < 2:
+                continue
+            s1 = float(aligned.iloc[:, 0].std(ddof=1))
+            s2 = float(aligned.iloc[:, 1].std(ddof=1))
+            if not (np.isfinite(s1) and np.isfinite(s2)) or s1 <= 1e-12 or s2 <= 1e-12:
+                continue
+            correlation = aligned.iloc[:, 0].corr(aligned.iloc[:, 1])
+            if np.isfinite(correlation):
+                exposures[factor_col] = float(correlation)
         
         return exposures
     

@@ -41,14 +41,34 @@ GLOBAL_UNIVERSE: tuple[tuple[str, str, str, str], ...] = (
     ("SZSE", "300750.SZ", "300750.SZ", "CNY"),
 )
 
+EXPANDED_GLOBAL_UNIVERSE: tuple[tuple[str, str, str, str], ...] = GLOBAL_UNIVERSE + (
+    ("EURONEXT", "MC.PA", "MC.PA", "EUR"),
+    ("XETRA", "SAP.DE", "SAP.DE", "EUR"),
+    ("SIX", "NESN.SW", "NESN.SW", "CHF"),
+    ("SGX", "D05.SI", "D05.SI", "SGD"),
+    ("NSE", "RELIANCE.NS", "RELIANCE.NS", "INR"),
+    ("TSX", "RY.TO", "RY.TO", "CAD"),
+    ("ASX", "CBA.AX", "CBA.AX", "AUD"),
+    ("KRX", "005930.KS", "005930.KS", "KRW"),
+    ("B3", "VALE3.SA", "VALE3.SA", "BRL"),
+    ("CME", "CL=F", "CL=F", "USD"),
+    ("CME", "ZN=F", "ZN=F", "USD"),
+    ("CRYPTO_247", "BTC-USD", "BTC-USD", "USD"),
+)
 
-def build_global_dataset(output_path: Path, period: str = "3y") -> dict:
+
+def build_global_dataset(
+    output_path: Path,
+    period: str = "3y",
+    expanded: bool = False,
+) -> dict:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     summary: dict[str, dict] = {}
     rows: list[dict] = []
     source_version = getattr(yf, "__version__", "unknown")
+    universe = EXPANDED_GLOBAL_UNIVERSE if expanded else GLOBAL_UNIVERSE
 
-    for venue, instrument_id, ticker, currency in GLOBAL_UNIVERSE:
+    for venue, instrument_id, ticker, currency in universe:
         cal = GlobalExchangeCalendar(venue)
         tz = ZoneInfo(cal.timezone_name)
         close_t = cal.close_time_local()
@@ -58,19 +78,45 @@ def build_global_dataset(output_path: Path, period: str = "3y") -> dict:
             summary[f"{venue}:{instrument_id}"] = {"status": "UNAVAILABLE", "rows": 0}
             continue
 
-        closes = hist["Close"].dropna()
-        raw_payload = closes.to_json(date_format="iso")
+        hist = hist.dropna(subset=["Close"])
+        raw_payload = hist[["Open", "High", "Low", "Close", "Volume"]].to_json(date_format="iso")
         source_hash = hashlib.sha256(raw_payload.encode("utf-8")).hexdigest()
 
         prev_decision: datetime | None = None
         kept = 0
-        for idx, price in closes.items():
-            val = float(price)
-            if not np.isfinite(val) or val <= 0:
+        nan_ohlcv = 0
+        zero_vol_bars = 0
+        outlier_returns = 0
+        prev_close: float | None = None
+        for idx, bar in hist.iterrows():
+            c = float(bar["Close"])
+            if not np.isfinite(c) or c <= 0:
                 continue
+            o = float(bar.get("Open", c))
+            h = float(bar.get("High", c))
+            l = float(bar.get("Low", c))
+            v = float(bar.get("Volume", 0.0))
+            if not (np.isfinite(o) and o > 0):
+                o = c
+                nan_ohlcv += 1
+            if not (np.isfinite(h) and h > 0):
+                h = max(o, c)
+                nan_ohlcv += 1
+            if not (np.isfinite(l) and l > 0):
+                l = min(o, c)
+                nan_ohlcv += 1
+            if not np.isfinite(v) or v < 0:
+                v = 0.0
+                nan_ohlcv += 1
+            if v == 0.0:
+                zero_vol_bars += 1
+            if prev_close is not None and prev_close > 0:
+                if abs(c / prev_close - 1.0) > 0.25:
+                    outlier_returns += 1
+            prev_close = c
+
             bar_date = idx.date() if hasattr(idx, "date") else datetime.fromisoformat(str(idx)).date()
             event_dt = datetime.combine(bar_date, close_t, tzinfo=tz)
-            # Ensure strict monotonicity even around DST transitions or irregular bars
             if prev_decision is not None and event_dt <= prev_decision:
                 continue
             published_dt = event_dt + timedelta(seconds=60)
@@ -88,7 +134,11 @@ def build_global_dataset(output_path: Path, period: str = "3y") -> dict:
                 "published_time": published_dt.isoformat(),
                 "available_time": available_dt.isoformat(),
                 "decision_time": decision_dt.isoformat(),
-                "close": val,
+                "open": o,
+                "high": max(h, o, c),
+                "low": min(l, o, c),
+                "close": c,
+                "volume": v,
             })
             kept += 1
         summary[f"{venue}:{instrument_id}"] = {
@@ -96,21 +146,37 @@ def build_global_dataset(output_path: Path, period: str = "3y") -> dict:
             "rows": kept,
             "currency": currency,
             "source_hash": source_hash,
+            "zero_volume_bars": zero_vol_bars,
+            "nan_repaired_fields": nan_ohlcv,
+            "outlier_gt25pct_returns": outlier_returns,
         }
 
     with output_path.open("w", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row) + "\n")
 
-    return {"output": str(output_path), "total_rows": len(rows), "instruments": summary}
+    dataset_sha256 = hashlib.sha256(output_path.read_bytes()).hexdigest()
+    manifest = {
+        "output": str(output_path),
+        "dataset_sha256": dataset_sha256,
+        "total_rows": len(rows),
+        "universe_size": len(universe),
+        "provenance": "yfinance daily auto_adjust=True (non-commercial research only; survivorship-unadjusted)",
+        "pit_invariant": "event_time <= published_time <= available_time <= decision_time enforced per venue TZ",
+        "instruments": summary,
+    }
+    manifest_path = output_path.with_suffix(".manifest.json")
+    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    return manifest
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=Path("artifacts/datasets/global_exchanges_pit.jsonl"))
     parser.add_argument("--period", default="3y")
+    parser.add_argument("--expanded", action="store_true")
     args = parser.parse_args()
-    summary = build_global_dataset(args.output, period=args.period)
+    summary = build_global_dataset(args.output, period=args.period, expanded=args.expanded)
     print(json.dumps(summary, indent=2))
 
 

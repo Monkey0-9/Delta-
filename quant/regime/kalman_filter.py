@@ -246,10 +246,11 @@ class KalmanFilter:
         # State update: x = x_pred + K * y
         updated_mean = predicted_state.state_mean + kalman_gain @ innovation
         
-        # Covariance update: P = (I - K * H) * P_pred
+        # Joseph-form covariance update for numerical PSD stability
+        i_kh = np.eye(self._n_states) - kalman_gain @ self._params.observation_matrix
         updated_cov = (
-            (np.eye(self._n_states) - kalman_gain @ self._params.observation_matrix) @
-            predicted_state.state_cov
+            i_kh @ predicted_state.state_cov @ i_kh.T
+            + kalman_gain @ self._params.measurement_noise_cov @ kalman_gain.T
         )
         
         # Update state
@@ -321,17 +322,24 @@ class KalmanFilter:
                 next_state = forward_states[i + 1]
                 next_smoothed = smoothed_states[-1]
                 
-                # Smoothing gain
-                C = (
-                    current_state.state_cov @
-                    self._params.state_transition.T @
-                    inv(next_state.state_cov)
+                # RTS smoothing uses predicted covariance P_{t+1|t} = F P_{t|t} F' + Q
+                pred_cov = (
+                    self._params.state_transition
+                    @ current_state.state_cov
+                    @ self._params.state_transition.T
+                    + self._params.process_noise_cov
                 )
-                
+                C = (
+                    current_state.state_cov
+                    @ self._params.state_transition.T
+                    @ inv(pred_cov)
+                )
+
                 # Smoothed state
+                pred_mean = self._params.state_transition @ current_state.state_mean
                 smoothed_mean = (
-                    current_state.state_mean +
-                    C @ (next_smoothed.state_mean - next_state.state_mean)
+                    current_state.state_mean
+                    + C @ (next_smoothed.state_mean - pred_mean)
                 )
                 
                 # Smoothed covariance

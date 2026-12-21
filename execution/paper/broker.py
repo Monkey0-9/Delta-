@@ -50,7 +50,7 @@ class PaperBroker:
         self.kill_board = kill_board
         # Persisted-marker cache (unbound path only): the marker file + JSON
         # parse cost is paid at most once per TTL window, not per submit.
-        self._halt_cache_ts: float = 0.0
+        self._halt_cache_ts: float = float("-inf")
         self._halt_cache_reason: str | None = None
         self._halt_cache_ttl_s: float = 1.0
         self.orders: dict[

@@ -173,17 +173,17 @@ class ActionNormalizer:
         
         # Determine direction of adjustment
         if original_date < target_date:
-            # Forward adjustment (older to newer)
+            # Forward back-adjustment (pre-split price -> post-split basis)
             factor = self.calculate_cumulative_adjustment_factor(
                 asset_id, original_date, target_date
             )
-            return price * factor
+            return price / factor if factor != 0 else price
         else:
-            # Reverse adjustment (newer to older)
+            # Reverse adjustment (post-split price -> pre-split basis)
             factor = self.calculate_cumulative_adjustment_factor(
                 asset_id, target_date, original_date
             )
-            return price / factor if factor != 0 else price
+            return price * factor
     
     def adjust_for_cash_dividend(
         self,

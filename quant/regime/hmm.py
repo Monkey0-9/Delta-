@@ -63,39 +63,28 @@ class HiddenMarkovModel:
         self._n_observations = params.n_observations
     
     def forward_algorithm(self, observations: np.ndarray) -> np.ndarray:
-        """
-        Forward algorithm for computing forward probabilities.
-        
-        α_t(i) = P(O_1, ..., O_t, q_t = S_i | λ)
-        """
+        """Scaled forward algorithm to prevent underflow on long sequences."""
         T = len(observations)
         alpha = np.zeros((T, self._n_states))
-        
-        # Initialization
         alpha[0] = self._params.initial_distribution * self._params.emission_matrix[:, observations[0]]
-        
-        # Induction
+        s0 = float(np.sum(alpha[0]))
+        if s0 > 0:
+            alpha[0] /= s0
         for t in range(1, T):
             for j in range(self._n_states):
                 alpha[t, j] = self._params.emission_matrix[j, observations[t]] * np.sum(
                     alpha[t-1] * self._params.transition_matrix[:, j]
                 )
-        
+            st = float(np.sum(alpha[t]))
+            if st > 0:
+                alpha[t] /= st
         return alpha
-    
+
     def backward_algorithm(self, observations: np.ndarray) -> np.ndarray:
-        """
-        Backward algorithm for computing backward probabilities.
-        
-        β_t(i) = P(O_{t+1}, ..., O_T | q_t = S_i, λ)
-        """
+        """Scaled backward algorithm to prevent underflow on long sequences."""
         T = len(observations)
         beta = np.zeros((T, self._n_states))
-        
-        # Initialization
         beta[T-1] = 1.0
-        
-        # Induction
         for t in range(T-2, -1, -1):
             for i in range(self._n_states):
                 beta[t, i] = np.sum(
@@ -103,7 +92,9 @@ class HiddenMarkovModel:
                     self._params.emission_matrix[:, observations[t+1]] *
                     beta[t+1]
                 )
-        
+            st = float(np.sum(beta[t]))
+            if st > 0:
+                beta[t] /= st
         return beta
     
     def viterbi(self, observations: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -177,22 +168,29 @@ class HiddenMarkovModel:
                         )
                 xi[t] /= np.sum(xi[t])
             
-            # M-step: update parameters
-            # Update initial distribution
-            self._params.initial_distribution = gamma[0]
-            
-            # Update transition matrix
+            # M-step: build updated immutable HMMParameters
+            from dataclasses import replace as _dc_replace
+            new_init = gamma[0].copy()
+            new_trans = self._params.transition_matrix.copy()
+            new_emit = self._params.emission_matrix.copy()
+
             for i in range(self._n_states):
                 denominator = np.sum(gamma[:-1, i])
                 if denominator > 0:
-                    self._params.transition_matrix[i] = np.sum(xi[:, i, :], axis=0) / denominator
-            
-            # Update emission matrix
+                    new_trans[i] = np.sum(xi[:, i, :], axis=0) / denominator
+
             for j in range(self._n_states):
-                for k in range(self._n_observations):
-                    numerator = np.sum(gamma[observations == k, j])
-                    denominator = np.sum(gamma[:, j])
-                    if denominator > 0:
-                        self._params.emission_matrix[j, k] = numerator / denominator
+                denominator = np.sum(gamma[:, j])
+                if denominator > 0:
+                    for k in range(self._n_observations):
+                        numerator = np.sum(gamma[observations == k, j])
+                        new_emit[j, k] = numerator / denominator
+
+            self._params = _dc_replace(
+                self._params,
+                initial_distribution=new_init,
+                transition_matrix=new_trans,
+                emission_matrix=new_emit,
+            )
         
         return self._params

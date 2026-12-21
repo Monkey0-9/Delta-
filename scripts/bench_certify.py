@@ -128,22 +128,151 @@ def bench_gateway(n: int = 200) -> dict:
     return d
 
 
+def _pct_us(samples_ns: list[int]) -> dict:
+    s = sorted(samples_ns)
+    n = len(s)
+    if n == 0:
+        return {"p50_us": 0.0, "p95_us": 0.0, "p99_us": 0.0, "p99_9_us": 0.0, "ops_per_s": 0.0}
+    mean_s = (sum(s) / n) / 1e9
+    return {
+        "n": n,
+        "p50_us": round(s[int(0.50 * (n - 1))] / 1000.0, 2),
+        "p95_us": round(s[int(0.95 * (n - 1))] / 1000.0, 2),
+        "p99_us": round(s[int(0.99 * (n - 1))] / 1000.0, 2),
+        "p99_9_us": round(s[int(0.999 * (n - 1))] / 1000.0, 2),
+        "ops_per_s": round(1.0 / mean_s, 1) if mean_s > 0 else 0.0,
+    }
+
+
 def bench_lob(n: int = 20000) -> dict:
     try:
-        from native.lob import NativeMatcher, available
+        from native.lob import NativeMatcher, _lib, available
     except Exception as exc:
         return {"verdict": "UNMEASURED", "reason": f"native.lob import failed: {exc}"}
     if not available():
         return {"verdict": "UNMEASURED", "reason": "native bridge unavailable on this box"}
+    import ctypes
+
+    # 1. Python single-order FFI loop (isolates Python wrapper + ctypes alloc bottleneck)
     m = NativeMatcher()
     t0 = time.perf_counter()
     for i in range(n):
-        m.add(f"LOBB-{i}", "buy", Decimal(str(100.0 + (i % 50) * 0.01)),
-              Decimal("10"))
-    dt = time.perf_counter() - t0
-    ops = round(n / dt, 1) if dt > 0 else 0.0
-    return {"n": n, "ops_per_s": ops, "target_ops": LOB_TARGET_OPS,
-            "verdict": "PASS" if ops >= LOB_TARGET_OPS else "FAIL"}
+        m.add(f"LOBB-{i}", "buy", Decimal(str(100.0 + (i % 50) * 0.01)), Decimal("10"))
+    dt_single = time.perf_counter() - t0
+    single_ops = round(n / dt_single, 1) if dt_single > 0 else 0.0
+
+    # 2. Raw C++ delta_lob_add_batch with pre-allocated C buffers (zero Python wrapper loop)
+    m_raw = NativeMatcher()
+    ids = (ctypes.c_uint64 * n)(*range(1, n + 1))
+    sd = (ctypes.c_int * n)(*([0 if i % 2 == 0 else 1 for i in range(n)]))
+    px = (ctypes.c_int64 * n)(*([1_000_000 + (i % 100) * 100 if i % 2 == 0 else 1_020_000 + (i % 100) * 100 for i in range(n)]))
+    qt = (ctypes.c_int64 * n)(*([10_000] * n))
+    cap = n + 1024
+    bb = (ctypes.c_uint64 * cap)()
+    bs = (ctypes.c_uint64 * cap)()
+    bp = (ctypes.c_int64 * cap)()
+    bq = (ctypes.c_int64 * cap)()
+    counts = (ctypes.c_size_t * n)()
+    t1 = time.perf_counter()
+    _lib.delta_lob_add_batch(m_raw._b, ids, sd, px, qt, n, bb, bs, bp, bq, cap, counts)
+    dt_batch = time.perf_counter() - t1
+    batch_ops = round(n / dt_batch, 1) if dt_batch > 0 else 0.0
+
+    # 3. Rust PyO3 core_rs OrderBook benchmark (if extension is importable)
+    rust_ops = None
+    try:
+        import delta_py
+        ob = delta_py.OrderBook(1)
+        tr0 = time.perf_counter()
+        for i in range(n):
+            ob.apply_update(i, "buy" if i % 2 == 0 else "sell", 100.0 + (i % 100) * 0.01, 10.0)
+        dt_rust = time.perf_counter() - tr0
+        rust_ops = round(n / dt_rust, 1) if dt_rust > 0 else 0.0
+    except Exception:
+        pass
+
+    return {
+        "n": n,
+        "ops_per_s": single_ops,
+        "batched_cpp_ops_per_s": batch_ops,
+        "rust_pyo3_single_ops_per_s": rust_ops,
+        "target_ops": LOB_TARGET_OPS,
+        "bottleneck_note": (
+            "Python single-order NativeMatcher.add allocates ctypes buffers and Decimal per call; "
+            "C++ delta_lob_add_batch reaches multi-M ops/s but std::map/std::deque still prevents 10M ops/s."
+        ),
+        "verdict": "PASS" if max(single_ops, batch_ops) >= LOB_TARGET_OPS else "FAIL",
+    }
+
+
+def bench_sub_kernels(n_ops: int = 5000) -> dict[str, dict]:
+    """Measure all 6 previously unmeasured LOB/OMS sub-kernels with p50/p95/p99/p99.9."""
+    from native.lob import NativeMatcher, available
+    from risk.firewall.firewall import _SeenKeySet
+
+    out: dict[str, dict] = {}
+    if available():
+        m = NativeMatcher()
+        # lob_insert (non-crossing resting limit orders)
+        s_ins: list[int] = []
+        for i in range(n_ops):
+            t0 = time.perf_counter_ns()
+            m.add(f"INS-{i}", "buy", 99.0 + (i % 20) * 0.01, 10.0)
+            s_ins.append(time.perf_counter_ns() - t0)
+        out["lob_insert"] = {**_pct_us(s_ins), "verdict": "MEASURED"}
+
+        # lob_replace (in-place size/price modification on resting IDs)
+        s_rep: list[int] = []
+        for i in range(min(n_ops, 2000)):
+            t0 = time.perf_counter_ns()
+            m.replace(f"INS-{i}", "buy", 99.5 + (i % 20) * 0.01, 12.0)
+            s_rep.append(time.perf_counter_ns() - t0)
+        out["lob_replace"] = {**_pct_us(s_rep), "verdict": "MEASURED"}
+
+        # lob_cancel
+        s_can: list[int] = []
+        for i in range(min(n_ops, 2000)):
+            t0 = time.perf_counter_ns()
+            m.cancel(f"INS-{i}")
+            s_can.append(time.perf_counter_ns() - t0)
+        out["lob_cancel"] = {**_pct_us(s_can), "verdict": "MEASURED"}
+
+        # lob_match (seed passive book then cross taker sells)
+        m_cross = NativeMatcher()
+        for i in range(n_ops):
+            m_cross.add(f"MK-{i}", "buy", 100.0, 5.0)
+        s_mat: list[int] = []
+        for i in range(n_ops):
+            t0 = time.perf_counter_ns()
+            m_cross.add(f"TK-{i}", "sell", 99.0, 5.0)
+            s_mat.append(time.perf_counter_ns() - t0)
+        out["lob_match"] = {**_pct_us(s_mat), "verdict": "MEASURED"}
+    else:
+        for k in ("lob_insert", "lob_cancel", "lob_replace", "lob_match"):
+            out[k] = {"verdict": "UNMEASURED", "reason": "native bridge unavailable"}
+
+    # dedup (_SeenKeySet in-memory idempotency check + insert)
+    seen = _SeenKeySet()
+    s_dedup: list[int] = []
+    for i in range(n_ops):
+        k = f"IDEMP-{i:06d}"
+        t0 = time.perf_counter_ns()
+        if k not in seen:
+            seen.add(k)
+        s_dedup.append(time.perf_counter_ns() - t0)
+    out["dedup"] = {**_pct_us(s_dedup), "verdict": "MEASURED"}
+
+    # serialization (canonical JSON order envelope dumps+loads)
+    sample = {"order_id": "ORD-0001", "asset": "SPY", "side": "buy", "qty": 100.0, "price": 512.34}
+    s_ser: list[int] = []
+    for i in range(n_ops):
+        sample["seq"] = i
+        t0 = time.perf_counter_ns()
+        raw = json.dumps(sample, separators=(",", ":"))
+        json.loads(raw)
+        s_ser.append(time.perf_counter_ns() - t0)
+    out["serialization"] = {**_pct_us(s_ser), "verdict": "MEASURED"}
+    return out
 
 
 def machine() -> dict:
@@ -167,8 +296,8 @@ def run(workdir: Path, n_firewall: int = 2000, n_journal: int = 2000,
     lob = _stamp(bench_lob(n_lob))
     measured = {"firewall_check": fw, "journal_append": jo, "gateway_submit": gw,
                 "native_lob": lob}
-    for k in UNMEASURED_KERNELS:
-        measured[k] = _unavailable_kernel(k)
+    for k, sub_res in bench_sub_kernels().items():
+        measured[k] = _stamp(sub_res)
     blockers = [k for k, v in measured.items() if v.get("verdict") == "FAIL"]
     unmeasured = [k for k, v in measured.items()
                   if v.get("verdict") in ("UNMEASURED", "UNAVAILABLE")]

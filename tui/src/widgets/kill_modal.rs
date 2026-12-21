@@ -76,7 +76,7 @@ pub fn render_kill_modal(frame: &mut Frame, area: Rect, state: &ApplicationState
         lines.push(Line::from(""));
         lines.push(Line::from(vec![
             Span::styled("  To resume operations, authorized operator must type: ", ThemeStyles::secondary_text()),
-            Span::styled("/unlock <actor> <reason>", ThemeStyles::accent()),
+            Span::styled("/unlock <token> <actor> <reason>", ThemeStyles::accent()),
         ]));
         lines.push(Line::from(""));
         lines.push(Line::from(vec![

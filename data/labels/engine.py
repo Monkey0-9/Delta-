@@ -87,12 +87,14 @@ def drawdown_labels(close: pd.Series, horizon: int = 20,
 
 def triple_barrier(close: pd.Series, spec: LabelSpec) -> pd.Series:
     rets = np.log(close / close.shift(1))
-    vol = rets.rolling(spec.vol_lookback).std().bfill()
-    out = pd.Series(0, index=close.index, dtype="Int64")
+    vol = rets.rolling(spec.vol_lookback).std()
+    out = pd.Series(pd.NA, index=close.index, dtype="Int64")
     px = close.to_numpy()
     vv = vol.to_numpy()
     n = len(px)
     for i in range(n - 1):
+        if not np.isfinite(vv[i]) or vv[i] <= 0:
+            continue
         upper = px[i] * (1.0 + spec.pt_mult * vv[i])
         lower = px[i] * (1.0 - spec.sl_mult * vv[i])
         label = 0

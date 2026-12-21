@@ -269,7 +269,9 @@ class SecEdgarClient:
             if r_date > f_date and f_date:
                 r_date = f_date
             acc = str(acc_nums[i]) if i < len(acc_nums) else ""
-            acc_time = str(accept_times[i]) if i < len(accept_times) else f"{f_date}T00:00:00Z"
+            raw_acc_time = accept_times[i] if i < len(accept_times) else ""
+            # Date-only fallback must be conservative end-of-day UTC to avoid pre-market lookahead.
+            acc_time = str(raw_acc_time) if raw_acc_time else (f"{f_date}T23:59:59Z" if f_date else "")
             desc = str(descs[i]) if i < len(descs) and descs[i] else f"{sym} Form {form} filing"
             raw_items = items_list[i] if i < len(items_list) else []
             item_strs = [str(raw_items)] if isinstance(raw_items, str) and raw_items else (list(raw_items) if isinstance(raw_items, list) else [])
