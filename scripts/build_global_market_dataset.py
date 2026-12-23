@@ -193,7 +193,7 @@ def build_global_dataset(
         "point_in_time_verified": False,
         "execution_eligible": False,
         "license_status": "Provider terms require review; no redistribution authorization established",
-        "provenance": "yfinance daily auto_adjust=True (non-commercial research only; survivorship-unadjusted)",
+        "provenance": "yfinance daily auto_adjust=False (raw close + adj_close/dividends/splits; non-commercial research only)",
         "pit_invariant": "event_time <= published_time <= available_time <= decision_time enforced per venue TZ",
         "instruments": summary,
     }
