@@ -28,6 +28,22 @@ import pandas as pd
 from scipy.stats import norm
 
 
+def purged_interval_splits(intervals, n_splits: int = 5, embargo_td=None):
+    """Event-time interval-overlap purging for variable-duration labels (Q-007).
+
+    Delegates to :class:`research.validation.purged.PurgedTimeSeriesSplit` so
+    arbitrary label durations ``[start, end]`` never overlap any test interval
+    or embargo window.
+    """
+    from datetime import timedelta
+    from research.validation.purged import PurgedTimeSeriesSplit
+
+    emb = embargo_td if embargo_td is not None else timedelta(0)
+    splitter = PurgedTimeSeriesSplit(n_splits=n_splits, embargo=emb)
+    for train_idx, test_idx in splitter.split(intervals):
+        yield np.asarray(train_idx, dtype=int), np.asarray(test_idx, dtype=int)
+
+
 def purged_walk_forward_splits(n: int, n_splits: int = 5, embargo_pct: float = 0.02,
                                purge_pct: float = 0.02):
     """Yield (train_idx, test_idx) with purge gap + embargo.

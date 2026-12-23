@@ -76,7 +76,9 @@ def build_global_dataset(
         close_t = cal.close_time_local()
 
         request = {"start": start, "end": end} if start else {"period": period}
-        hist = yf.Ticker(ticker).history(**request, interval="1d", auto_adjust=True)
+        # Q-002: auto_adjust=False preserves raw unadjusted historical prices so
+        # future splits/dividends never retroactively alter past decision-time bars.
+        hist = yf.Ticker(ticker).history(**request, interval="1d", auto_adjust=False)
         if hist is None or hist.empty:
             summary[f"{venue}:{instrument_id}"] = {"status": "UNAVAILABLE", "rows": 0}
             continue
@@ -153,6 +155,10 @@ def build_global_dataset(
                 "high": max(h, o, c),
                 "low": min(l, o, c),
                 "close": c,
+                "adj_close": float(bar["Adj Close"]) if "Adj Close" in bar and np.isfinite(bar["Adj Close"]) else c,
+                "dividends": float(bar.get("Dividends", 0.0) or 0.0),
+                "stock_splits": float(bar.get("Stock Splits", 0.0) or 0.0),
+                "auto_adjust": False,
                 "volume": v,
             })
             kept += 1

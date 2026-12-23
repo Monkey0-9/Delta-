@@ -548,11 +548,17 @@ class RealisticBacktester:
         impact_model: MarketImpactModel = MarketImpactModel.ALMGREN_CHRISS,
         latency_base_ms: float = 1.0,
         latency_jitter_ms: float = 0.5,
+        execution_grade: bool = False,
+        risk_budget_sizing: bool = False,
+        target_position_risk_pct: float = 0.02,
     ):
         self.initial_capital = initial_capital
         self.commission_per_share = commission_per_share
         self.commission_per_trade = commission_per_trade
         self.impact_model = impact_model
+        self.execution_grade = execution_grade
+        self.risk_budget_sizing = risk_budget_sizing
+        self.target_position_risk_pct = target_position_risk_pct
         self.latency_simulator = LatencySimulator(latency_base_ms, latency_jitter_ms)
         self.impact_calculator = MarketImpactCalculator(impact_model)
         self.order_book_simulator = OrderBookSimulator()
@@ -669,21 +675,29 @@ class RealisticBacktester:
         volume_data: pd.DataFrame,
         start_date: datetime,
         end_date: datetime,
+        order_books: dict | None = None,
     ) -> BacktestResult:
         """Run a complete backtest.
 
-        PIT gate: when ``signals`` carries ``asof``/``publication_ts`` columns,
-        the leakage battery (``data.pit.leakage``) runs first and ANY violation
-        raises ``LookaheadError`` — a backtest that cannot prove information
-        availability is not research-valid.
+        PIT gate: when ``execution_grade=True``, ``signals`` MUST carry
+        ``asof``/``publication_ts`` columns (fail-closed) and real ``order_books``,
+        ``volume_data``, and realized volatility must be provided without
+        synthetic defaults.
         """
         # Reset state
         self.cash = self.initial_capital
         self.positions = {}
         self.fills = []
         self.trade_history = []
+        used_synthetic_book = False
 
-        if {"asof", "publication_ts"}.issubset(signals.columns):
+        has_pit_cols = {"asof", "publication_ts"}.issubset(signals.columns)
+        if self.execution_grade and not has_pit_cols:
+            raise LookaheadError(
+                "Execution-grade backtest requires 'asof' and 'publication_ts' "
+                "metadata columns on signals (fail-closed PIT gate)."
+            )
+        if has_pit_cols:
             try:
                 from data.pit.leakage import run_leakage_battery, battery_passed
             except ImportError:
@@ -701,11 +715,10 @@ class RealisticBacktester:
         portfolio_values = []
         timestamps = []
 
-        # Rolling realized volatility per symbol (20d, min 5) replaces the
-        # legacy hard-coded 0.2: cost estimates must come from the data.
+        # Rolling realized volatility per symbol (20d, min 5).
         log_px = np.log(price_data.astype(float).replace(0, np.nan).ffill())
-        roll_vol = (log_px.diff().rolling(20, min_periods=5).std() * np.sqrt(252)
-                    ).fillna(0.2)
+        raw_roll_vol = log_px.diff().rolling(20, min_periods=5).std() * np.sqrt(252)
+        roll_vol = raw_roll_vol if self.execution_grade else raw_roll_vol.fillna(0.2)
         
         for date in pd.date_range(start_date, end_date, freq='D'):
             if date not in price_data.index:
@@ -722,9 +735,50 @@ class RealisticBacktester:
             # Execute signals
             if date in signals.index:
                 for symbol, signal in signals.loc[date].items():
+                    if symbol in ("asof", "publication_ts"):
+                        continue
                     if abs(signal) > 0.1:  # Threshold for trading
+                        px = float(current_prices.get(symbol, float("nan")))
+                        if not np.isfinite(px) or px <= 0:
+                            continue
+
+                        # Q-009: Fail closed on missing liquidity/vol in execution-grade mode.
+                        if isinstance(volume_data, pd.DataFrame):
+                            if symbol not in volume_data.columns or date not in volume_data.index:
+                                if self.execution_grade:
+                                    raise ValueError(f"Missing volume_data for {symbol} on {date} in execution_grade mode")
+                                adv = 1_000_000.0
+                            else:
+                                adv = float(volume_data[symbol].loc[date])
+                        elif isinstance(volume_data, dict):
+                            if symbol not in volume_data:
+                                if self.execution_grade:
+                                    raise ValueError(f"Missing volume_data for {symbol} in execution_grade mode")
+                                adv = 1_000_000.0
+                            else:
+                                adv = float(volume_data[symbol])
+                        else:
+                            if self.execution_grade:
+                                raise ValueError("Missing volume_data in execution_grade mode")
+                            adv = 1_000_000.0
+                        if not np.isfinite(adv) or adv <= 0:
+                            if self.execution_grade:
+                                raise ValueError(f"Invalid ADV {adv} for {symbol} on {date} in execution_grade mode")
+                            adv = 1_000_000.0
+
+                        vol = float(roll_vol[symbol].loc[date]) if symbol in roll_vol.columns else float("nan")
+                        if not np.isfinite(vol) or vol <= 0:
+                            if self.execution_grade:
+                                raise ValueError(f"Unavailable realized volatility for {symbol} on {date} in execution_grade mode")
+                            vol = 0.2
+
                         side = OrderSide.BUY if signal > 0 else OrderSide.SELL
-                        quantity = abs(signal) * 100  # Simple sizing
+                        if self.risk_budget_sizing:
+                            # Q-010: Price- and volatility-aware risk-budgeted sizing
+                            risk_dollars = self.initial_capital * self.target_position_risk_pct * min(abs(float(signal)), 1.0)
+                            quantity = max(1.0, risk_dollars / max(px * max(vol, 0.05), 1e-6))
+                        else:
+                            quantity = abs(signal) * 100  # Legacy simple sizing
                         
                         order = Order(
                             order_id=f"order_{symbol}_{date.strftime('%Y%m%d')}",
@@ -735,31 +789,26 @@ class RealisticBacktester:
                             timestamp=date,
                         )
                         
-                        # NOTE (Audit Q-003): Legacy daily-bar backtest synthesizes
-                        # a stub order book from close price; results are NOT
-                        # execution-grade unless real L2/L3 quotes are supplied.
-                        px = float(current_prices.get(symbol, float("nan")))
-                        if not np.isfinite(px):
-                            continue
-                        order_book = OrderBook(
-                            symbol=symbol,
-                            timestamp=date,
-                            bids=[OrderBookLevel(px - 0.01, 10000, 10)],
-                            asks=[OrderBookLevel(px + 0.01, 10000, 10)],
-                        )
-                        
-                        # Scalar ADV: DataFrame.get(symbol) returns a Series —
-                        # passing that into the impact model silently vectorizes
-                        # prices/cash into Series (P0 type-coercion defect).
-                        if isinstance(volume_data, pd.DataFrame):
-                            adv = float(volume_data[symbol].loc[date]) \
-                                if symbol in volume_data.columns else 1_000_000.0
-                        elif isinstance(volume_data, dict):
-                            adv = float(volume_data.get(symbol, 1_000_000))
+                        # Q-003: Consume real L2/L3 order_books when provided; fail closed
+                        # in execution_grade mode rather than fabricating synthetic liquidity.
+                        ob = None
+                        if order_books is not None:
+                            ob = order_books.get((date, symbol)) or order_books.get((symbol, date))
+                        if ob is None:
+                            if self.execution_grade:
+                                raise ValueError(
+                                    f"Execution-grade backtest requires real L2/L3 order_books for {symbol} on {date}; "
+                                    "synthetic quotes are forbidden."
+                                )
+                            used_synthetic_book = True
+                            order_book = OrderBook(
+                                symbol=symbol,
+                                timestamp=date,
+                                bids=[OrderBookLevel(px - 0.01, 10000, 10)],
+                                asks=[OrderBookLevel(px + 0.01, 10000, 10)],
+                            )
                         else:
-                            adv = 1_000_000.0
-                        vol = float(roll_vol[symbol].loc[date]) \
-                            if symbol in roll_vol.columns else 0.2
+                            order_book = ob
                         self.execute_order(
                             order,
                             order_book,
@@ -912,6 +961,11 @@ class RealisticBacktester:
             information_coefficient=ic,
             information_ratio=ic / (returns.std() / 0.01) if returns.std() > 0 else 0,
             sample_size=len(returns),
+            metadata={
+                "execution_grade": self.execution_grade and not used_synthetic_book,
+                "synthetic_book": used_synthetic_book,
+                "risk_budget_sizing": self.risk_budget_sizing,
+            },
         )
         
         return result
