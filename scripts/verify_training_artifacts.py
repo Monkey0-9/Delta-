@@ -14,9 +14,14 @@ import joblib
 import numpy as np
 
 from finance_model.evaluation.global_forecasters import load_market_histories
-from quant.forecasting.deep import (TransformerForecaster, LSTMForecaster, TCNForecaster,
-                                    NLinearForecaster, GRUAttentionForecaster)
-from scripts.train_all_models_week import restore_neural_checkpoint, _eval_preds, _tabular_windows
+from quant.forecasting.deep import (
+    GRUAttentionForecaster,
+    LSTMForecaster,
+    NLinearForecaster,
+    TCNForecaster,
+    TransformerForecaster,
+)
+from scripts.train_all_models_week import _eval_preds, _tabular_windows, restore_neural_checkpoint
 from world_model.probabilistic_world import MarkovSwitchingModel
 
 
@@ -46,11 +51,18 @@ def verify(dataset: Path, run: Path) -> dict:
         for name, factory in factories.items():
             path = directory / f"{name}.pt"
             model = restore_neural_checkpoint(factory(), path)
-            prediction = np.asarray([model.predict_next(values[i-20:i]) for i in range(va, len(values))])
+            prediction = model.predict_history(values, start=va)
             scores = _eval_preds(prediction, actual, previous)
             if scores != recorded["instruments"][key][name]:
-                raise ValueError(f"Restored neural metrics differ: {key} {name}")
+                # Batch kernels can change float32 rounding. Preserve exact
+                # legacy ledger comparison by retrying its original inference.
+                prediction = np.asarray([model.predict_next(values[i-20:i])
+                                         for i in range(va, len(values))])
+                scores = _eval_preds(prediction, actual, previous)
+                if scores != recorded["instruments"][key][name]:
+                    raise ValueError(f"Restored neural metrics differ: {key} {name}")
             entries[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+            print(f"Verified {key} {name}", flush=True)
         X, _, prev = _tabular_windows(values)
         for name in ("ridge", "lasso", "random_forest", "gradient_boosting"):
             path = directory / f"{name}.joblib"

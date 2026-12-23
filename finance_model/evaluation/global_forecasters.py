@@ -131,7 +131,7 @@ def benchmark_series(
     for factory in neural_factories:
         model = factory(lookback=lookback, epochs=epochs).fit(
             s[:train_end], validation_series=s[train_end:val_end])
-        predictions[model.name] = np.array([model.predict_next(s[:i]) for i in range(train_end, len(s))])
+        predictions[model.name] = model.predict_history(s, start=train_end)
         neural_training[model.name] = {"best_epoch": model.best_epoch_, "epochs_run": len(model.history_)}
 
     truth, previous = s[train_end:], s[train_end - 1:-1]

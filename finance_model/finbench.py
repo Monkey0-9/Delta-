@@ -77,6 +77,11 @@ class FINBench:
     ) -> None:
 
         self.cases = tuple(cases)
+        for case in self.cases:
+            if not isinstance(case.expected, str) or not case.expected.strip():
+                raise ValueError("Benchmark expected answers must be non-empty strings")
+            if any(not isinstance(term, str) or not term.strip() for term in case.required_terms):
+                raise ValueError("Benchmark required terms must be non-empty strings")
 
     @staticmethod
     def _normalize(
@@ -97,7 +102,9 @@ class FINBench:
     ) -> float:
 
         if not required_terms:
-            return 1.0
+            # No keyword criteria cannot make an arbitrary answer pass.
+            # Such cases must satisfy the separate exact-match criterion.
+            return 0.0
 
         normalized = response.lower()
 

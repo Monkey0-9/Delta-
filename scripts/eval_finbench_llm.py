@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+from dataclasses import asdict
 from pathlib import Path
 
 import torch
@@ -41,6 +43,8 @@ def main() -> None:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args()
+    if args.output.exists():
+        parser.error("Output exists; choose a fresh report path")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float32
@@ -60,14 +64,18 @@ def main() -> None:
     v2 = FINBench(finbench_v2_dataset())
 
     base_fn = _make_generator(base, tokenizer, device)
-    base_v1 = FINBench.aggregate(v1.run(base_fn))
-    base_v2 = FINBench.aggregate(v2.run(base_fn))
+    base_v1_rows = v1.run(base_fn)
+    base_v2_rows = v2.run(base_fn)
+    base_v1 = FINBench.aggregate(base_v1_rows)
+    base_v2 = FINBench.aggregate(base_v2_rows)
 
     adapted = PeftModel.from_pretrained(base, str(args.adapter)).to(device)
     adapted.eval()
     adap_fn = _make_generator(adapted, tokenizer, device)
-    adap_v1 = FINBench.aggregate(v1.run(adap_fn))
-    adap_v2 = FINBench.aggregate(v2.run(adap_fn))
+    adap_v1_rows = v1.run(adap_fn)
+    adap_v2_rows = v2.run(adap_fn)
+    adap_v1 = FINBench.aggregate(adap_v1_rows)
+    adap_v2 = FINBench.aggregate(adap_v2_rows)
 
     report = {
         "base_model": args.base_model,
@@ -76,6 +84,14 @@ def main() -> None:
         "execution_eligible": False,
         "finbench_v1": {"base": base_v1, "adapter": adap_v1},
         "finbench_v2": {"base": base_v2, "adapter": adap_v2},
+        "case_results": {name: [{**asdict(row), "passed": row.passed} for row in rows]
+                         for name, rows in (("base_v1", base_v1_rows), ("base_v2", base_v2_rows),
+                                            ("adapter_v1", adap_v1_rows), ("adapter_v2", adap_v2_rows))},
+        "benchmark_sha256": hashlib.sha256(json.dumps(
+            [asdict(case) for case in (*v1.cases, *v2.cases)], sort_keys=True).encode()).hexdigest(),
+        "limitations": ["Built-in development cases; not an independently held-out benchmark",
+                        "Exact-string and keyword matching do not establish factual correctness",
+                        "No trading returns, current market knowledge or execution eligibility measured"],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2), encoding="utf-8")

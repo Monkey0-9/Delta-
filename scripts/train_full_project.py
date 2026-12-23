@@ -96,6 +96,8 @@ def main():
     parser.add_argument("--epochs", type=float, default=1.0)
     parser.add_argument("--max-steps", type=int, default=-1)
     parser.add_argument("--max-length", type=int, default=512)
+    parser.add_argument("--early-stopping-patience", type=int, default=3,
+                        help="Stop after this many epochs without validation loss improvement")
     parser.add_argument("--seed", type=int, default=20261007)
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--prepare-only", action="store_true")
@@ -120,11 +122,12 @@ def main():
     save()
     print(json.dumps(manifest, indent=2), flush=True)
     if not args.prepare_only:
-        from datasets import Dataset
-        from finance_model.training.qlora import train_sft
         try:
             report["status"] = "RUNNING"
             save()
+            from datasets import Dataset
+
+            from finance_model.training.qlora import train_sft
             report["training_result"] = train_sft(
                 args.model, Dataset.from_list(splits["train"]), str(output / "adapter"),
                 num_train_epochs=args.epochs, max_steps=args.max_steps,
@@ -132,6 +135,7 @@ def main():
                 eval_dataset=Dataset.from_list(splits["validation"]),
                 test_dataset=Dataset.from_list(splits["test"]), seed=args.seed,
                 local_files_only=args.local_files_only,
+                early_stopping_patience=args.early_stopping_patience,
             )
             from finance_model.ncm.benchmarking import NCMBenchmarkSuite
             report["ncm_smoke_benchmark"] = NCMBenchmarkSuite().run_benchmark(20).model_dump()

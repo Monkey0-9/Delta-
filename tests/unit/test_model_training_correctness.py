@@ -6,8 +6,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from quant.forecasting.deep import LSTMForecaster, TransformerForecaster
-from quant.forecasting.models import ARModel
+from quant.forecasting.deep import LSTMForecaster, TransformerForecaster  # noqa: E402
+from quant.forecasting.models import ARModel  # noqa: E402
 
 
 @pytest.mark.parametrize("factory", [LSTMForecaster, TransformerForecaster])
@@ -85,6 +85,7 @@ def _tokenizer():
 def test_response_mask_survives_padding_and_eos():
     from datasets import Dataset
     from transformers import DataCollatorForSeq2Seq
+
     from finance_model.training.qlora import _tokenize_dataset
 
     tokenizer = _tokenizer()
@@ -105,6 +106,7 @@ def test_response_mask_survives_padding_and_eos():
 def test_real_local_lora_step_writes_finite_losses(tmp_path, monkeypatch):
     from datasets import Dataset
     from transformers import Qwen3Config, Qwen3ForCausalLM
+
     from finance_model.training import qlora
 
     monkeypatch.setattr(qlora, "cuda_available", lambda: False)
@@ -118,10 +120,11 @@ def test_real_local_lora_step_writes_finite_losses(tmp_path, monkeypatch):
     train = Dataset.from_list([{"prompt": "prompt", "completion": "answer"},
                                {"prompt": "long prompt", "completion": "long answer"}])
     heldout = Dataset.from_list([{"prompt": "other", "completion": "answer"}])
+    test = Dataset.from_list([{"prompt": "other long", "completion": "long answer"}])
     output = tmp_path / "adapter"
     result = qlora.train_sft(str(base), train, str(output), max_steps=1,
                              max_seq_length=16, use_qlora=False, local_files_only=True,
-                             eval_dataset=heldout, test_dataset=heldout)
+                             eval_dataset=heldout, test_dataset=test)
     assert result["optimizer_steps"] == 1
     for metric in ("train_loss", "baseline_eval_loss", "eval_loss", "test_loss"):
         assert np.isfinite(result[metric])
@@ -129,6 +132,82 @@ def test_real_local_lora_step_writes_finite_losses(tmp_path, monkeypatch):
     manifest = json.loads((output / "run_manifest.json").read_text())
     assert manifest["response_only_loss"] is True
     assert manifest["execution_eligible"] is False
+    assert result["selection_metric"] == "validation_loss"
+    assert result["best_checkpoint"] is not None
+    assert result["best_validation_loss"] == pytest.approx(result["eval_loss"])
+
+
+@pytest.mark.parametrize("pair", [("train", "validation"), ("train", "test"),
+                                 ("validation", "test")])
+def test_sft_rejects_overlapping_inputs_before_model_load(tmp_path, monkeypatch, pair):
+    from datasets import Dataset
+
+    from finance_model.training import qlora
+
+    rows = {name: [{"prompt": name, "completion": "answer"}]
+            for name in ("train", "validation", "test")}
+    rows[pair[0]][0]["prompt"] = " shared   prompt "
+    rows[pair[1]][0]["prompt"] = "shared prompt"
+    rows[pair[1]][0]["completion"] = "different answer"
+    splits = {name: Dataset.from_list(value) for name, value in rows.items()}
+    def unexpected_load(*args, **kwargs):
+        pytest.fail("Model/tokenizer must not load for contaminated splits")
+    monkeypatch.setattr(qlora.AutoTokenizer, "from_pretrained", unexpected_load)
+    with pytest.raises(ValueError, match="Input overlap"):
+        qlora.train_sft("unused", splits["train"], str(tmp_path / "adapter"),
+                        eval_dataset=splits["validation"], test_dataset=splits["test"])
+    assert not (tmp_path / "adapter").exists()
+
+
+def test_sft_rejects_ambiguous_and_empty_supplied_splits():
+    from finance_model.training.qlora import validate_training_splits
+
+    with pytest.raises(ValueError, match="Ambiguous"):
+        validate_training_splits([{"text": "x", "prompt": "p", "completion": "c"}])
+    with pytest.raises(ValueError, match="validation dataset is empty"):
+        validate_training_splits([{"text": "training"}], [])
+    with pytest.raises(ValueError, match="Input overlap"):
+        validate_training_splits([{"text": "same  text"}], [{"text": "same text"}])
+
+
+def test_lora_stops_on_validation_regression_and_restores_best_weights(tmp_path, monkeypatch):
+    """Controlled validation scores test selection; these are not model benchmarks."""
+    from datasets import Dataset
+    from safetensors.torch import load_file
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    from finance_model.training import qlora
+
+    monkeypatch.setattr(qlora, "cuda_available", lambda: False)
+    base = tmp_path / "base"
+    _tokenizer().save_pretrained(base)
+    Qwen3ForCausalLM(Qwen3Config(vocab_size=6, hidden_size=16, intermediate_size=32,
+                                num_hidden_layers=1, num_attention_heads=2,
+                                num_key_value_heads=2, head_dim=8,
+                                eos_token_id=1, pad_token_id=1)).save_pretrained(base)
+    validation_losses = iter([3.0, 1.0, 2.0, 1.0])  # baseline, epoch 1, epoch 2, restored
+    original_evaluate = qlora.Trainer.evaluate
+    def controlled_validation(self, *args, **kwargs):
+        if kwargs.get("metric_key_prefix") == "test":
+            return original_evaluate(self, *args, **kwargs)
+        metrics = {"eval_loss": next(validation_losses)}
+        self.control = self.callback_handler.on_evaluate(self.args, self.state, self.control, metrics)
+        return metrics
+    monkeypatch.setattr(qlora.Trainer, "evaluate", controlled_validation)
+    output = tmp_path / "adapter"
+    result = qlora.train_sft(str(base), Dataset.from_list([{"prompt": "prompt", "completion": "answer"}]),
+                             str(output), num_train_epochs=4, early_stopping_patience=1,
+                             max_seq_length=16, use_qlora=False, local_files_only=True,
+                             eval_dataset=Dataset.from_list([{"prompt": "other", "completion": "answer"}]),
+                             test_dataset=Dataset.from_list([{"prompt": "long", "completion": "answer"}]))
+    assert result["optimizer_steps"] == 2
+    assert result["epochs_completed"] == 2
+    assert result["best_validation_loss"] == 1.0
+    assert result["best_checkpoint"].endswith("checkpoint-1")
+    best = load_file(str(output / "checkpoint-1" / "adapter_model.safetensors"))
+    final = load_file(str(output / "adapter_model.safetensors"))
+    assert best.keys() == final.keys()
+    assert all(torch.equal(best[key], final[key]) for key in best)
 
 
 def test_ncm_refuses_reference_answer_scoring_and_empty_workload():
@@ -144,6 +223,7 @@ def test_ncm_refuses_reference_answer_scoring_and_empty_workload():
 
 def test_temporal_split_keeps_simultaneous_venues_together():
     from datetime import datetime, timedelta, timezone
+
     from finance_model.datasets.splitter import chronological_split
 
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)

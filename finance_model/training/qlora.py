@@ -11,6 +11,7 @@ from transformers import (
     AutoModelForCausalLM,
     AutoTokenizer,
     DataCollatorForSeq2Seq,
+    EarlyStoppingCallback,
     Trainer,
     TrainingArguments,
     set_seed,
@@ -32,6 +33,31 @@ class TrainingConfig:
     seed: int = 20261007
     max_steps: int = -1
     local_files_only: bool = False
+    early_stopping_patience: int = 3
+
+
+def validate_training_splits(dataset, eval_dataset=None, test_dataset=None) -> None:
+    """Reject empty splits and shared inputs before loading model weights.
+
+    This catches exact inputs after whitespace normalization, including the
+    same prompt paired with different answers. It cannot detect semantic or
+    temporal contamination; callers still need domain-specific split rules.
+    """
+    seen = {}
+    for name, rows in (("train", dataset), ("validation", eval_dataset), ("test", test_dataset)):
+        if rows is None:
+            continue
+        if not len(rows):
+            raise ValueError(f"{name} dataset is empty")
+        for row in rows:
+            _example_to_text(row)
+            if "text" in row and ("prompt" in row or "completion" in row):
+                raise ValueError("Ambiguous example: use text or prompt/completion, not both")
+            value = row["text"] if "text" in row else row["prompt"]
+            identity = " ".join(value.split())
+            previous = seen.setdefault(identity, name)
+            if previous != name:
+                raise ValueError(f"Input overlap between {previous} and {name} datasets")
 
 
 def cuda_available() -> bool:
@@ -199,6 +225,7 @@ def train_sft(
     seed: int = 20261007,
     max_steps: int = -1,
     local_files_only: bool = False,
+    early_stopping_patience: int = 3,
 ) -> dict[str, Any]:
 
     if len(dataset) == 0:
@@ -219,11 +246,13 @@ def train_sft(
         seed=seed,
         max_steps=max_steps,
         local_files_only=local_files_only,
+        early_stopping_patience=early_stopping_patience,
     )
     import math
     for name, value, minimum in (("per_device_train_batch_size", per_device_train_batch_size, 1),
                                   ("gradient_accumulation_steps", gradient_accumulation_steps, 1),
-                                  ("max_seq_length", max_seq_length, 2), ("seed", seed, 0)):
+                                  ("max_seq_length", max_seq_length, 2), ("seed", seed, 0),
+                                  ("early_stopping_patience", early_stopping_patience, 1)):
         if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
             raise ValueError(f"{name} must be an integer >= {minimum}")
     if isinstance(max_steps, bool) or not isinstance(max_steps, int):
@@ -233,6 +262,7 @@ def train_sft(
             or per_device_train_batch_size < 1 or gradient_accumulation_steps < 1
             or max_seq_length < 2 or (max_steps != -1 and max_steps < 1)):
         raise ValueError("Invalid training configuration")
+    validate_training_splits(dataset, eval_dataset, test_dataset)
     # Set the seed before initializing adapters, not just inside Trainer.
     set_seed(config.seed)
     if any(Path(output_dir).glob("adapter_*")):
@@ -299,7 +329,12 @@ def train_sft(
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=config.gradient_accumulation_steps,
         logging_steps=1,
-        save_strategy="no",
+        eval_strategy="epoch" if tokenized_eval is not None else "no",
+        save_strategy="epoch" if tokenized_eval is not None else "no",
+        save_total_limit=2,
+        load_best_model_at_end=tokenized_eval is not None,
+        metric_for_best_model="eval_loss" if tokenized_eval is not None else None,
+        greater_is_better=False if tokenized_eval is not None else None,
         report_to=[],
         remove_unused_columns=False,
         fp16=_use_fp16,
@@ -319,6 +354,8 @@ def train_sft(
         eval_dataset=tokenized_eval,
         processing_class=tokenizer,
         data_collator=DataCollatorForSeq2Seq(tokenizer, label_pad_token_id=-100),
+        callbacks=[EarlyStoppingCallback(early_stopping_patience=config.early_stopping_patience)]
+        if tokenized_eval is not None else [],
     )
     baseline_metrics = trainer.evaluate() if tokenized_eval is not None else {}
     if "eval_loss" in baseline_metrics and not math.isfinite(baseline_metrics["eval_loss"]):
@@ -345,6 +382,9 @@ def train_sft(
                     "test_loss": test_metrics.get("test_loss"),
                     "optimizer_steps": int(trainer.state.global_step),
                     "epochs_completed": float(trainer.state.epoch or 0),
+                    "selection_metric": "validation_loss" if tokenized_eval is not None else None,
+                    "best_validation_loss": trainer.state.best_metric,
+                    "best_checkpoint": trainer.state.best_model_checkpoint,
                     "execution_eligible": False})
     return payload
 
