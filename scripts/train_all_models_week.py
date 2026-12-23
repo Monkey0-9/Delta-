@@ -179,13 +179,15 @@ def train_cycle(
             print(f"Training {sym_key}: {n} observations ({rows[0]['event_time']} to {rows[-1]['event_time']})", flush=True)
 
             # 1. All 5 Deep Neural / Transformer Models
+            neural_val_mse: dict[str, float] = {}
+            neural_test_preds: dict[str, np.ndarray] = {}
             for m_name, mk in neural_factories.items():
                 model = mk(idx_sym)
                 model.fit(train_s, validation_series=val_s)
-                preds = np.asarray([
-                    model.predict_next(closes[va_end - lookback + i : va_end + i])
-                    for i in range(len(test_s))
-                ], dtype=float)
+                val_preds = model.predict_history(closes[:va_end], start=tr_end)
+                neural_val_mse[m_name] = float(np.mean((val_preds - val_s) ** 2))
+                preds = model.predict_history(closes, start=va_end)
+                neural_test_preds[m_name] = preds
                 sym_scores[m_name] = _eval_preds(preds, actuals, prev_c)
                 safe_sym = sym_key.replace(":", "_").replace("=", "_")
                 _save_torch_checkpoint(model, ckpt_dir / ds_path.stem / safe_sym / f"{m_name}.pt")
@@ -203,14 +205,20 @@ def train_cycle(
             y_val = y_all[split_tab:test_tab_start]
             X_te, prev_tab = X_all[test_tab_start:], p_all[test_tab_start:]
             act_tab = closes[tr_end + len(val_s) :]
+            sk_test_preds: dict[str, np.ndarray] = {}
+            sk_val_mse_px: dict[str, float] = {}
             for sk_name, sk_mk in sklearn_factories.items():
                 sk_m = sk_mk()
                 sk_m.fit(X_train, y_train)
                 if len(X_val):
                     val_pred = sk_m.predict(X_val)
                     val_mse = float(np.mean((val_pred - y_val) ** 2))
+                    prev_val = p_all[split_tab:test_tab_start]
+                    val_px = prev_val * (1.0 + val_pred)
+                    sk_val_mse_px[sk_name] = float(np.mean((val_px - val_s) ** 2))
                 else:
                     val_mse = float("inf")
+                    sk_val_mse_px[sk_name] = float("inf")
                 # Refit on train + validation only after recording validation score.
                 selected_model = sk_mk()
                 selected_model.fit(np.concatenate([X_train, X_val]), np.concatenate([y_train, y_val]))
@@ -220,9 +228,45 @@ def train_cycle(
                 joblib.dump(selected_model, model_dir / f"{sk_name}.joblib")
                 pred_ret = selected_model.predict(X_te)
                 pred_px = prev_tab * (1.0 + pred_ret)
+                sk_test_preds[sk_name] = pred_px
                 sym_scores[sk_name] = {
                     **_eval_preds(pred_px, act_tab, prev_tab),
                     "validation_mse_return": round(val_mse, 10),
+                }
+
+            # 2b. Validation-weighted Lasso + Neural Ensemble (zero test leakage)
+            candidates = {
+                "lasso": (sk_val_mse_px.get("lasso", float("inf")), sk_test_preds["lasso"]),
+                **{
+                    k: (neural_val_mse[k], neural_test_preds[k])
+                    for k in ("lstm", "gru_attn", "tcn", "transformer")
+                    if k in neural_test_preds
+                },
+            }
+            valid_cands = {k: v for k, v in candidates.items() if math.isfinite(v[0]) and v[0] > 0}
+            if valid_cands:
+                inv_mses = {k: 1.0 / v[0] for k, v in valid_cands.items()}
+                # 50% Lasso + 50% inverse-val-MSE neural blend for balanced linear/nonlinear variance reduction
+                neural_keys = [k for k in valid_cands if k != "lasso"]
+                weights = {}
+                if "lasso" in valid_cands and neural_keys:
+                    weights["lasso"] = 0.5
+                    n_sum = sum(inv_mses[k] for k in neural_keys)
+                    for k in neural_keys:
+                        weights[k] = 0.5 * inv_mses[k] / n_sum
+                else:
+                    tot = sum(inv_mses.values())
+                    weights = {k: inv_mses[k] / tot for k in valid_cands}
+                ens_preds = sum(weights[k] * valid_cands[k][1] for k in weights)
+                ens_eval = _eval_preds(ens_preds, actuals, prev_c)
+                mag = np.abs(ens_preds - prev_c) / np.maximum(prev_c, 1e-9)
+                q80 = float(np.quantile(mag, 0.80))
+                hc_mask = mag >= q80
+                hc_da = float(np.mean(np.sign(ens_preds[hc_mask] - prev_c[hc_mask]) == np.sign(actuals[hc_mask] - prev_c[hc_mask]))) if hc_mask.any() else 0.0
+                sym_scores["lasso_neural_ensemble"] = {
+                    **ens_eval,
+                    "high_conviction_top20pct_da": round(hc_da, 4),
+                    "weights": {k: round(v, 4) for k, v in weights.items()},
                 }
 
             # 3. Probabilistic Markov Switching World Model
