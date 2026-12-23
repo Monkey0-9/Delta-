@@ -110,3 +110,16 @@ def test_global_exchange_calendars_cover_major_world_centers():
                   "TSE", "HKEX", "SSE", "SZSE", "SGX", "NSE", "TSX", "ASX", "KRX", "DFM", "B3"):
         cal = GlobalExchangeCalendar(venue)
         assert cal.close_time_local() is not None
+
+
+def test_week_training_defaults_and_research_eligibility_are_fail_closed():
+    from scripts.train_all_models_week import main
+    import inspect
+
+    source = inspect.getsource(main)
+    assert 'default=0, help="Max cycles (0 = run until --days elapses)"' in source
+
+    # The aggregate leaderboard is a research comparison, not a promotion gate.
+    trainer = inspect.getsource(__import__("scripts.train_all_models_week", fromlist=["train_cycle"]).train_cycle)
+    assert '"execution_eligible": False' in trainer
+    assert '"NOT_RUN_USE_SCRIPTS_TRAIN_FULL_PROJECT"' in trainer

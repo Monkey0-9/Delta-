@@ -6,6 +6,17 @@ import numpy as np
 from scipy import stats
 
 
+def _validated_returns(returns, *, minimum: int = 20) -> np.ndarray:
+    values = np.asarray(returns, dtype=float)
+    if values.ndim != 1:
+        raise ValueError("returns must be a one-dimensional sequence")
+    if values.size < minimum:
+        raise ValueError(f"minimum {minimum} observations required")
+    if not np.isfinite(values).all():
+        raise ValueError("returns must contain only finite values")
+    return values
+
+
 def historical_var(
     returns,
     confidence: float = 0.95,
@@ -14,15 +25,7 @@ def historical_var(
     
     VaR is reported as a positive loss quantity (e.g. 0.02 means 2% loss).
     """
-    values = np.asarray(
-        returns,
-        dtype=float,
-    )
-
-    if values.size < 20:
-        raise ValueError(
-            "minimum 20 observations required"
-        )
+    values = _validated_returns(returns)
 
     if not 0 < confidence < 1:
         raise ValueError(
@@ -42,10 +45,9 @@ def historical_cvar(
     confidence: float = 0.95,
 ) -> float:
     """Historical Conditional Value at Risk (CVaR) / Expected Shortfall."""
-    values = np.asarray(
-        returns,
-        dtype=float,
-    )
+    values = _validated_returns(returns)
+    if not 0 < confidence < 1:
+        raise ValueError("confidence must be between 0 and 1")
 
     threshold = np.quantile(
         values,
@@ -70,16 +72,14 @@ def parametric_var(
     confidence: float = 0.95,
 ) -> float:
     """Gaussian Parametric Value at Risk."""
-    values = np.asarray(returns, dtype=float)
-    if values.size < 20:
-        raise ValueError("minimum 20 observations required")
+    values = _validated_returns(returns)
     if not 0 < confidence < 1:
         raise ValueError("confidence must be between 0 and 1")
 
     mu = float(np.mean(values))
     sigma = float(np.std(values, ddof=1))
     if sigma <= 1e-12:
-        return 0.0
+        return -mu
 
     z = float(stats.norm.ppf(confidence))
     return float(z * sigma - mu)
@@ -90,16 +90,14 @@ def parametric_cvar(
     confidence: float = 0.95,
 ) -> float:
     """Gaussian Parametric Conditional Value at Risk / Expected Shortfall."""
-    values = np.asarray(returns, dtype=float)
-    if values.size < 20:
-        raise ValueError("minimum 20 observations required")
+    values = _validated_returns(returns)
     if not 0 < confidence < 1:
         raise ValueError("confidence must be between 0 and 1")
 
     mu = float(np.mean(values))
     sigma = float(np.std(values, ddof=1))
     if sigma <= 1e-12:
-        return 0.0
+        return -mu
 
     z = float(stats.norm.ppf(confidence))
     phi_z = float(stats.norm.pdf(z))
@@ -119,16 +117,14 @@ def cornish_fisher_var(
         S = Fisher sample skewness (negative S increases loss quantile)
         K = Fisher excess kurtosis (positive K increases loss quantile)
     """
-    values = np.asarray(returns, dtype=float)
-    if values.size < 20:
-        raise ValueError("minimum 20 observations required")
+    values = _validated_returns(returns)
     if not 0 < confidence < 1:
         raise ValueError("confidence must be between 0 and 1")
 
     mu = float(np.mean(values))
     sigma = float(np.std(values, ddof=1))
     if sigma <= 1e-12:
-        return 0.0
+        return -mu
 
     s = float(stats.skew(values))
     k = float(stats.kurtosis(values, fisher=True))
@@ -155,9 +151,7 @@ def cornish_fisher_cvar(
     
     Approximated via numerical integration over the tail quantile function.
     """
-    values = np.asarray(returns, dtype=float)
-    if values.size < 20:
-        raise ValueError("minimum 20 observations required")
+    values = _validated_returns(returns)
     if not 0 < confidence < 1:
         raise ValueError("confidence must be between 0 and 1")
 
@@ -179,9 +173,7 @@ def evt_peaks_over_threshold_var(
     Returns:
         (evt_var, evt_cvar, xi_shape, beta_scale)
     """
-    values = np.asarray(returns, dtype=float)
-    if values.size < 50:
-        raise ValueError("minimum 50 observations required for EVT fitting")
+    values = _validated_returns(returns, minimum=50)
     if not 0 < confidence < 1:
         raise ValueError("confidence must be between 0 and 1")
     if not 0.5 < threshold_quantile < confidence:
@@ -229,8 +221,10 @@ def multi_horizon_var(
     If returns exhibit serial correlation rho, the variance multiplier is:
         M(h) = h + 2 * sum_{k=1}^{h-1} (h - k) * rho^k
     """
-    if horizon_days <= 0:
-        raise ValueError("horizon_days must be positive")
+    if isinstance(horizon_days, bool) or not isinstance(horizon_days, int) or horizon_days <= 0:
+        raise ValueError("horizon_days must be a positive integer")
+    if not math.isfinite(daily_var) or daily_var < 0:
+        raise ValueError("daily_var must be finite and non-negative")
     if horizon_days == 1:
         return float(daily_var)
     if not -0.99 <= autocorrelation <= 0.99:
@@ -257,7 +251,7 @@ def risk_report(
     Preserves legacy keys (VaR95, CVaR95, VaR99, CVaR99) while providing
     full parametric, Cornish-Fisher, and EVT extreme tail analytics.
     """
-    values = np.asarray(returns, dtype=float)
+    values = _validated_returns(returns)
     h_var95 = historical_var(values, 0.95)
     h_cvar95 = historical_cvar(values, 0.95)
     h_var99 = historical_var(values, 0.99)

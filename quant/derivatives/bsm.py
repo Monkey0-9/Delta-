@@ -39,12 +39,31 @@ class Greeks:
     rho_per_point: float
 
 
+def _validate_spec(spec: OptionSpec, *, require_positive_vol: bool = False) -> None:
+    values = (spec.spot, spec.strike, spec.rate, spec.vol, spec.t_years, spec.dividend_yield)
+    if not all(math.isfinite(value) for value in values):
+        raise ValueError("option inputs must be finite.")
+    if spec.spot <= 0 or spec.strike <= 0:
+        raise ValueError("spot and strike must be positive.")
+    if spec.vol < 0 or (require_positive_vol and spec.vol <= 0):
+        requirement = "positive" if require_positive_vol else "non-negative"
+        raise ValueError(f"volatility must be {requirement}.")
+    if spec.t_years < 0:
+        raise ValueError("time to expiry cannot be negative.")
+
+
 def bsm_price(spec: OptionSpec) -> float:
-    if spec.t_years <= 0:
+    _validate_spec(spec)
+    if spec.t_years == 0:
         intrinsic = max(spec.spot - spec.strike, 0.0) if spec.is_call else max(spec.strike - spec.spot, 0.0)
         return intrinsic
-    if spec.vol <= 0 or spec.spot <= 0 or spec.strike <= 0:
-        raise ValueError("spot/strike/vol must be positive.")
+    if spec.vol == 0:
+        forward_intrinsic = (
+            max(spec.spot * math.exp((spec.rate - spec.dividend_yield) * spec.t_years) - spec.strike, 0.0)
+            if spec.is_call
+            else max(spec.strike - spec.spot * math.exp((spec.rate - spec.dividend_yield) * spec.t_years), 0.0)
+        )
+        return math.exp(-spec.rate * spec.t_years) * forward_intrinsic
     fwd = spec.spot * math.exp((spec.rate - spec.dividend_yield) * spec.t_years)
     d1 = (math.log(fwd / spec.strike) + 0.5 * spec.vol**2 * spec.t_years) / (spec.vol * math.sqrt(spec.t_years))
     d2 = d1 - spec.vol * math.sqrt(spec.t_years)
@@ -55,8 +74,9 @@ def bsm_price(spec: OptionSpec) -> float:
 
 
 def greeks(spec: OptionSpec) -> Greeks:
-    if spec.t_years <= 0 or spec.vol <= 0:
-        raise ValueError("t_years and vol must be positive for Greeks.")
+    _validate_spec(spec, require_positive_vol=True)
+    if spec.t_years <= 0:
+        raise ValueError("t_years must be positive for Greeks.")
     d1 = (math.log(spec.spot / spec.strike) + (spec.rate - spec.dividend_yield + 0.5 * spec.vol**2) * spec.t_years) / (
         spec.vol * math.sqrt(spec.t_years)
     )

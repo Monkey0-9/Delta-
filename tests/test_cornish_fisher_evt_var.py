@@ -27,6 +27,15 @@ def test_parametric_and_historical_consistency():
     assert abs(p_var - cf_var) < 0.005
 
 
+@pytest.mark.parametrize("estimator", [historical_var, historical_cvar, parametric_var,
+                                        parametric_cvar, cornish_fisher_var, cornish_fisher_cvar])
+@pytest.mark.parametrize("constant_return", [-0.02, 0.0, 0.01])
+def test_deterministic_return_has_deterministic_loss_quantile(estimator, constant_return):
+    # Zero dispersion does not erase a certain loss. Negative loss quantiles
+    # represent a certain gain, consistent with historical signed-loss metrics.
+    assert estimator(np.full(100, constant_return), 0.99) == pytest.approx(-constant_return)
+
+
 def test_cornish_fisher_skewness_sensitivity():
     # Negative skew (fat left tail): Cornish-Fisher VaR must exceed Gaussian VaR
     np.random.seed(42)
@@ -97,5 +106,24 @@ def test_error_handling_and_validation():
     with pytest.raises(ValueError, match="confidence must be between 0 and 1"):
         cornish_fisher_var([0.01] * 25, confidence=1.5)
 
-    with pytest.raises(ValueError, match="horizon_days must be positive"):
+    with pytest.raises(ValueError, match="horizon_days must be a positive integer"):
         multi_horizon_var(0.02, 0)
+
+
+@pytest.mark.parametrize("estimator", [historical_var, historical_cvar, parametric_var,
+                                        parametric_cvar, cornish_fisher_var, cornish_fisher_cvar])
+def test_risk_estimators_reject_non_finite_or_multidimensional_returns(estimator):
+    with pytest.raises(ValueError, match="finite"):
+        estimator([0.01] * 24 + [float("nan")])
+    with pytest.raises(ValueError, match="one-dimensional"):
+        estimator(np.ones((25, 1)))
+
+
+def test_historical_cvar_rejects_invalid_confidence_and_horizon_var_rejects_invalid_inputs():
+    with pytest.raises(ValueError, match="confidence"):
+        historical_cvar(np.linspace(-0.03, 0.02, 100), confidence=1.0)
+    for horizon in (True, 0, 1.5):
+        with pytest.raises(ValueError, match="positive integer"):
+            multi_horizon_var(0.02, horizon)
+    with pytest.raises(ValueError, match="non-negative"):
+        multi_horizon_var(-0.02, 5)

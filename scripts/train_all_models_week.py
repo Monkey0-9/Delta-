@@ -1,8 +1,8 @@
-"""Zero-token slow 1-week continuous multi-model trainer & checkpoint manager.
+"""Run bounded multi-model research cycles and save per-cycle artifacts.
 
-Trains and evaluates ALL DELTA Transformer, Deep Learning, Classical ML, and
-Regime World Models incrementally on PIT-verified Alpaca IEX and Global OHLCV
-datasets without burning LLM/agent tokens:
+Trains and evaluates DELTA Transformer, Deep Learning, Classical ML, and
+Regime World Models on provenance-tagged Alpaca IEX and Global OHLCV
+research datasets. Timestamp ordering alone does not establish PIT validity:
   - TransformerForecaster (causal multi-head self-attention + cosine LR + Huber)
   - LSTMForecaster (2-layer LSTM + residual skip)
   - TCNForecaster (dilated causal 1D convolutions)
@@ -10,11 +10,11 @@ datasets without burning LLM/agent tokens:
   - GRUAttentionForecaster (GRU + causal temporal attention pooling)
   - Classical ML baselines: Ridge, Lasso, RandomForest, GradientBoosting
   - Probabilistic World Model: MarkovSwitchingModel (3 regimes)
-  - Optional: Qwen3-0.6B-Base QLoRA SFT incremental step (--train-llm)
+  - LLM training is separate; --train-llm reports that it did not run here.
 
-Persists PyTorch checkpoints (.pt) and resumable OOS metrics in
-artifacts/week_training/ledger.json after every model unit. Keeps
-execution_eligible=False when OOS R2 <= 0 vs Persistence.
+Persists PyTorch checkpoints (.pt) and cycle OOS metrics in
+artifacts/week_training/ledger.json. A later cycle retrains; checkpoints are
+evidence artifacts, not resume state. All results remain research-only.
 """
 from __future__ import annotations
 
@@ -22,6 +22,7 @@ import argparse
 import json
 import math
 import time
+from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -67,6 +68,13 @@ def _save_torch_checkpoint(model, path: Path) -> None:
     }
     state["_mu"] = model._mu
     state["_sd"] = model._sd
+    state["training_metadata"] = {
+        "class": type(model).__name__, "lookback": model._lookback,
+        "seed": model._seed, "epochs_requested": model._epochs,
+        "epochs_run": len(model.history_), "best_epoch": model.best_epoch_,
+        "learning_rate": model._lr, "loss": model._loss_type,
+        "validation_history": model.history_, "torch_version": str(torch.__version__),
+    }
     torch.save(state, path)
 
 
@@ -82,6 +90,33 @@ def _tabular_windows(series: np.ndarray, lookback: int = 20):
     return np.asarray(X, dtype=float), np.asarray(y, dtype=float), np.asarray(prev, dtype=float)
 
 
+def restore_neural_checkpoint(model, path: Path):
+    """Restore weights into an explicitly configured matching architecture, for inference.
+
+    This does not resume optimizer state or authorize model promotion.
+    """
+    import torch
+
+    state = torch.load(path, map_location="cpu", weights_only=True)
+    metadata = state.get("training_metadata", {})
+    if metadata.get("class") != type(model).__name__ or metadata.get("lookback") != model._lookback:
+        raise ValueError("Checkpoint class/lookback does not match the configured model")
+    mu, sd = float(state["_mu"]), float(state["_sd"])
+    if not math.isfinite(mu) or not math.isfinite(sd) or sd <= 0:
+        raise ValueError("Invalid checkpoint scaler")
+    modules = model._modules()
+    if {key for key in state if key.startswith("mod_")} != {f"mod_{i}" for i in range(len(modules))}:
+        raise ValueError("Checkpoint module count does not match")
+    model._fitted = False
+    for index, module in enumerate(modules):
+        module.load_state_dict(state[f"mod_{index}"], strict=True)
+    model._mu, model._sd = mu, sd
+    model._to_device(torch.device("cpu"))
+    model._mode(False)
+    model._fitted = True
+    return model
+
+
 def train_cycle(
     datasets: list[Path],
     out_dir: Path,
@@ -94,7 +129,7 @@ def train_cycle(
 ) -> dict:
     import torch
 
-    resolved_dev = device if (device == "cpu" or torch.cuda.is_available()) else "cpu"
+    resolved_dev = "cuda" if device != "cpu" and torch.cuda.is_available() else "cpu"
     ckpt_dir = out_dir / "checkpoints"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
 
@@ -113,12 +148,21 @@ def train_cycle(
     }
 
     summary_rows: dict[str, dict] = {}
+    evaluated_instruments = 0
     for ds_path in datasets:
         if not ds_path.exists():
             continue
         groups, digest = load_market_histories(ds_path)
+        manifest_path = ds_path.with_suffix(".manifest.json")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
+        if manifest and manifest.get("dataset_sha256") != digest:
+            raise ValueError(f"Dataset manifest hash mismatch: {ds_path}")
         ds_res: dict[str, dict] = {}
+        summary_rows[ds_path.name] = {"dataset_sha256": digest, "instruments": ds_res, "coverage": {}}
         for idx_sym, ((venue, inst), rows) in enumerate(sorted(groups.items())):
+            if manifest.get("instruments", {}).get(f"{venue}:{inst}", {}).get("status") == "QUARANTINED":
+                print(f"Skipping quarantined {venue}:{inst}", flush=True)
+                continue
             closes = np.asarray([float(r["close"]) for r in rows], dtype=float)
             if len(closes) < 160:
                 continue
@@ -126,59 +170,103 @@ def train_cycle(
             tr_end, va_end = int(n * 0.6), int(n * 0.8)
             train_s, val_s, test_s = closes[:tr_end], closes[tr_end:va_end], closes[va_end:]
             lookback = 20
-            test_hist = np.concatenate([closes[va_end - lookback : va_end], test_s])
             actuals = test_s
             prev_c = np.concatenate([[closes[va_end - 1]], test_s[:-1]])
 
             sym_key = f"{venue}:{inst}"
+            evaluated_instruments += 1
             sym_scores: dict[str, dict] = {}
+            print(f"Training {sym_key}: {n} observations ({rows[0]['event_time']} to {rows[-1]['event_time']})", flush=True)
 
             # 1. All 5 Deep Neural / Transformer Models
             for m_name, mk in neural_factories.items():
                 model = mk(idx_sym)
                 model.fit(train_s, validation_series=val_s)
-                preds = np.asarray(
-                    [model.predict_next(test_hist[i : i + lookback]) for i in range(len(test_s))],
-                    dtype=float,
-                )
+                preds = np.asarray([
+                    model.predict_next(closes[va_end - lookback + i : va_end + i])
+                    for i in range(len(test_s))
+                ], dtype=float)
                 sym_scores[m_name] = _eval_preds(preds, actuals, prev_c)
                 safe_sym = sym_key.replace(":", "_").replace("=", "_")
                 _save_torch_checkpoint(model, ckpt_dir / ds_path.stem / safe_sym / f"{m_name}.pt")
+                print(f"Completed {sym_key} {m_name}", flush=True)
                 if sleep_s > 0:
                     time.sleep(sleep_s)
 
             # 2. All 4 Classical ML Baselines
             X_all, y_all, p_all = _tabular_windows(closes, lookback=lookback)
-            split_tab = tr_end + len(val_s) - lookback
-            X_tr_v, y_tr_v = X_all[:split_tab], y_all[:split_tab]
-            X_te, prev_tab = X_all[split_tab:], p_all[split_tab:]
+            split_tab = tr_end - lookback
+            test_tab_start = va_end - lookback
+            X_train = X_all[:split_tab]
+            X_val = X_all[split_tab:test_tab_start]
+            y_train = y_all[:split_tab]
+            y_val = y_all[split_tab:test_tab_start]
+            X_te, prev_tab = X_all[test_tab_start:], p_all[test_tab_start:]
             act_tab = closes[tr_end + len(val_s) :]
             for sk_name, sk_mk in sklearn_factories.items():
                 sk_m = sk_mk()
-                sk_m.fit(X_tr_v, y_tr_v)
-                pred_ret = sk_m.predict(X_te)
+                sk_m.fit(X_train, y_train)
+                if len(X_val):
+                    val_pred = sk_m.predict(X_val)
+                    val_mse = float(np.mean((val_pred - y_val) ** 2))
+                else:
+                    val_mse = float("inf")
+                # Refit on train + validation only after recording validation score.
+                selected_model = sk_mk()
+                selected_model.fit(np.concatenate([X_train, X_val]), np.concatenate([y_train, y_val]))
+                import joblib
+                model_dir = ckpt_dir / ds_path.stem / sym_key.replace(":", "_").replace("=", "_")
+                model_dir.mkdir(parents=True, exist_ok=True)
+                joblib.dump(selected_model, model_dir / f"{sk_name}.joblib")
+                pred_ret = selected_model.predict(X_te)
                 pred_px = prev_tab * (1.0 + pred_ret)
-                sym_scores[sk_name] = _eval_preds(pred_px, act_tab, prev_tab)
+                sym_scores[sk_name] = {
+                    **_eval_preds(pred_px, act_tab, prev_tab),
+                    "validation_mse_return": round(val_mse, 10),
+                }
 
             # 3. Probabilistic Markov Switching World Model
             rets = np.diff(np.log(closes)).tolist()
             r_tr, r_va, r_te = rets[: tr_end - 1], rets[tr_end - 1 : va_end - 1], rets[va_end - 1 :]
             msm = MarkovSwitchingModel(n_states=3, seed=7).fit(r_tr, iters=15)
+            (model_dir / "markov_switching_3state.json").write_text(
+                json.dumps(asdict(msm), indent=2), encoding="utf-8")
             belief = msm.filter(r_tr + r_va)[-1]
             ll_msm = msm.log_likelihood(r_te, initial_belief=belief)
-            m_g = float(np.mean(r_tr + r_va))
-            s_g = math.sqrt(max(float(np.var(r_tr + r_va)), 1e-10))
+            m_g = float(np.mean(r_tr))
+            s_g = math.sqrt(max(float(np.var(r_tr)), 1e-10))
             ll_base = sum(MarkovSwitchingModel._logN(x, m_g, s_g) for x in r_te)
             sym_scores["markov_switching_3state"] = {
                 "oos_log_likelihood_gain": round(float(ll_msm - ll_base), 4),
                 "beats_single_regime": bool(ll_msm > ll_base),
             }
             ds_res[sym_key] = sym_scores
-        summary_rows[ds_path.name] = {"dataset_sha256": digest, "instruments": ds_res}
+            summary_rows[ds_path.name]["coverage"][sym_key] = {
+                "observations": n, "first_event": rows[0]["event_time"],
+                "last_event": rows[-1]["event_time"],
+                "train_end": rows[tr_end - 1]["event_time"],
+                "validation_end": rows[va_end - 1]["event_time"],
+                "point_in_time_verified": all(r.get("point_in_time_verified") is True for r in rows),
+            }
+            progress = out_dir / "progress.json"
+            temporary = progress.with_suffix(".tmp")
+            temporary.write_text(json.dumps({"status": "RUNNING", "cycle": cycle_idx,
+                "updated_utc": datetime.now(timezone.utc).isoformat(),
+                "completed_instruments": evaluated_instruments, "datasets": summary_rows}, indent=2), encoding="utf-8")
+            temporary.replace(progress)
 
-    llm_status = "SKIPPED_DEFAULT_LOW_TOKEN"
+    if evaluated_instruments == 0:
+        configured = [str(path) for path in datasets]
+        raise ValueError(
+            "No configured dataset contains an instrument with at least 160 bars; "
+            f"checked: {configured}"
+        )
+
+    llm_status = "SKIPPED_DEFAULT"
     if train_llm:
-        llm_status = "CONFIGURED_SEE_TRAIN_FULL_PROJECT"
+        # Do not report an LLM training step that this process did not run.
+        # The separate trainer has its own dataset, dependency, and artifact gates.
+        llm_status = "NOT_RUN_USE_SCRIPTS_TRAIN_FULL_PROJECT"
 
     # Aggregate model leaderboard cleanly across all evaluated instruments
     agg: dict[str, dict] = {}
@@ -198,7 +286,8 @@ def train_cycle(
             "wins_vs_persistence": v["wins"],
             "median_r2_oos": round(float(np.median(v["r2"])), 5),
             "mean_direction_accuracy": round(float(np.mean(v["da"])), 4),
-            "execution_eligible": bool(float(np.median(v["r2"])) > 0.0),
+            # A single holdout forecast score cannot authorize execution.
+            "execution_eligible": False,
         }
         for m, v in sorted(agg.items(), key=lambda x: float(np.median(x[1]["r2"])), reverse=True)
     }
@@ -213,26 +302,47 @@ def train_cycle(
         "datasets": summary_rows,
     }
     ledger_path = out_dir / "ledger.json"
-    ledger_path.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    temporary = ledger_path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(report, indent=2), encoding="utf-8")
+    temporary.replace(ledger_path)
+    progress = out_dir / "progress.json"
+    temporary = progress.with_suffix(".tmp")
+    temporary.write_text(json.dumps({"status": "COMPLETED", "cycle": cycle_idx,
+        "completed_instruments": evaluated_instruments, "ledger": str(ledger_path)}, indent=2), encoding="utf-8")
+    temporary.replace(progress)
     return report
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=float, default=7.0, help="Target total runtime days (7.0 = 1 week)")
-    parser.add_argument("--cycles", type=int, default=1, help="Max cycles (0 = run until --days elapses)")
+    parser.add_argument("--cycles", type=int, default=0, help="Max cycles (0 = run until --days elapses)")
     parser.add_argument("--epochs", type=int, default=12, help="Epochs per model per cycle")
     parser.add_argument("--sleep-between-steps-s", type=float, default=0.0, help="Slow pacing sleep between units (sec)")
     parser.add_argument("--cycle-sleep-s", type=float, default=3600.0, help="Pause between multi-day cycles (sec)")
     parser.add_argument("--device", default="auto", choices=("auto", "cpu", "cuda"))
     parser.add_argument("--out-dir", type=Path, default=Path("artifacts/week_training"))
     parser.add_argument("--train-llm", action="store_true")
+    parser.add_argument("--dataset", type=Path, action="append", help="Explicit input dataset; repeat for multiple files")
     args = parser.parse_args()
 
-    datasets = [
+    if not math.isfinite(args.days) or args.days <= 0:
+        parser.error("--days must be a positive finite number")
+    if args.cycles < 0:
+        parser.error("--cycles must be non-negative (0 runs until --days elapses)")
+    if args.epochs < 1:
+        parser.error("--epochs must be at least 1")
+    if not math.isfinite(args.cycle_sleep_s) or args.cycle_sleep_s < 0:
+        parser.error("--cycle-sleep-s must be finite and non-negative")
+
+    datasets = args.dataset or [
         Path("artifacts/datasets/alpaca_iex_pit.jsonl"),
         Path("artifacts/datasets/global_exchanges_ohlcv_pit.jsonl"),
     ]
+    if args.dataset and any(not path.is_file() for path in datasets):
+        parser.error("Every explicitly requested dataset must exist")
+    if len({path.name for path in datasets}) != len(datasets):
+        parser.error("Dataset filenames must be unique for separate report/checkpoint namespaces")
     start_ts = time.monotonic()
     deadline_s = args.days * 86400.0
     cycle = 0

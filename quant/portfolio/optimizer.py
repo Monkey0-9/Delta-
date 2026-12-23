@@ -21,6 +21,7 @@ from scipy import stats, optimize
 from scipy.linalg import sqrtm
 from abc import ABC, abstractmethod
 import json
+import math
 
 
 class OptimizationMethod(Enum):
@@ -78,6 +79,39 @@ class OptimizationResult:
     metadata: Optional[Dict[str, Any]] = None
 
 
+def _validated_covariance(expected_returns: pd.Series, covariance) -> pd.DataFrame:
+    if covariance is None:
+        raise ValueError("covariance is required for this optimization method")
+    if not isinstance(expected_returns, pd.Series) or expected_returns.empty:
+        raise ValueError("expected_returns must be a non-empty pandas Series")
+    if not expected_returns.index.is_unique:
+        raise ValueError("asset labels in expected_returns must be unique")
+    if not np.isfinite(expected_returns.to_numpy(dtype=float)).all():
+        raise ValueError("expected_returns must be finite")
+    if isinstance(covariance, pd.DataFrame):
+        if not covariance.index.is_unique or not covariance.columns.is_unique:
+            raise ValueError("covariance asset labels must be unique")
+        if set(covariance.index) != set(expected_returns.index) or set(covariance.columns) != set(expected_returns.index):
+            raise ValueError("covariance labels must match expected_returns assets")
+        cov = covariance.reindex(index=expected_returns.index, columns=expected_returns.index).astype(float)
+    else:
+        cov = pd.DataFrame(covariance, index=expected_returns.index, columns=expected_returns.index, dtype=float)
+    values = cov.to_numpy()
+    if not np.isfinite(values).all():
+        raise ValueError("covariance must be finite")
+    scale = max(float(np.max(np.abs(values))), 1.0)
+    if not np.allclose(values, values.T, rtol=1e-10, atol=scale * 1e-10):
+        raise ValueError("covariance must be symmetric")
+    values = (values + values.T) / 2
+    min_eigenvalue = float(np.linalg.eigvalsh(values).min())
+    if min_eigenvalue < -scale * 1e-10:
+        raise ValueError("covariance must be positive semidefinite")
+    # Remove only round-off-scale negative eigenvalues, preserving the matrix basis.
+    if min_eigenvalue < 0:
+        values += np.eye(len(values)) * (-min_eigenvalue)
+    return pd.DataFrame(values, index=expected_returns.index, columns=expected_returns.index)
+
+
 class CovarianceEstimator:
     """Covariance matrix estimation with shrinkage"""
     
@@ -102,8 +136,19 @@ class CovarianceEstimator:
     
     @staticmethod
     def exponential_weighted(returns: pd.DataFrame, span: int = 60) -> pd.DataFrame:
-        """Exponentially weighted covariance"""
-        return returns.ewm(span=span).cov().iloc[-len(returns.columns):]
+        """Exponentially weighted covariance labeled by the input assets."""
+        if isinstance(span, bool) or not isinstance(span, int) or span < 2:
+            raise ValueError("span must be an integer >= 2")
+        if not isinstance(returns, pd.DataFrame) or returns.empty or not returns.columns.is_unique:
+            raise ValueError("returns must be a non-empty DataFrame with unique asset columns")
+        values = returns.to_numpy(dtype=float)
+        if not np.isfinite(values).all():
+            raise ValueError("returns must be finite")
+        if len(returns) < 2:
+            raise ValueError("at least two return observations are required")
+        raw = returns.ewm(span=span, adjust=False).cov().iloc[-len(returns.columns):].to_numpy()
+        raw = (raw + raw.T) / 2
+        return pd.DataFrame(raw, index=returns.columns, columns=returns.columns)
     
     @staticmethod
     def minimum_covariance_determinant(returns: pd.DataFrame) -> pd.DataFrame:
@@ -128,6 +173,10 @@ class BlackLittermanModel:
         risk_aversion: float = 3.0,
         tau: float = 0.05,
     ):
+        if not math.isfinite(risk_aversion) or risk_aversion <= 0:
+            raise ValueError("risk_aversion must be positive and finite")
+        if not math.isfinite(tau) or tau <= 0:
+            raise ValueError("tau must be positive and finite")
         self.risk_aversion = risk_aversion
         self.tau = tau
     
@@ -138,6 +187,10 @@ class BlackLittermanModel:
         risk_free_rate: float = 0.02,
     ) -> pd.Series:
         """Calculate equilibrium returns from market capitalization"""
+        covariance = _validated_covariance(market_cap, covariance)
+        caps = market_cap.to_numpy(dtype=float)
+        if not np.isfinite(caps).all() or np.any(caps <= 0) or not math.isfinite(risk_free_rate):
+            raise ValueError("market caps must be positive finite values and risk-free rate finite")
         market_weights = market_cap / market_cap.sum()
         
         # Reverse engineer market-implied returns
@@ -151,8 +204,17 @@ class BlackLittermanModel:
         views: List[View],
         covariance: pd.DataFrame,
         view_matrix: pd.DataFrame = None,
-    ) -> pd.Series:
-        """Blend equilibrium returns with investor views"""
+    ) -> tuple[pd.Series, pd.DataFrame]:
+        """Blend views where relative means selected-group minus complement.
+
+        Confidence is an approximate inverse-variance weighting in (0, 1].
+        The returned covariance is posterior uncertainty in the expected returns.
+        """
+        covariance = _validated_covariance(equilibrium_returns, covariance)
+        if not math.isfinite(self.tau) or self.tau <= 0:
+            raise ValueError("tau must be positive and finite")
+        if not views:
+            return equilibrium_returns.copy(), covariance * self.tau
         # Create view matrix (P) and view vector (Q)
         if view_matrix is None:
             P = np.zeros((len(views), len(equilibrium_returns)))
@@ -160,46 +222,55 @@ class BlackLittermanModel:
             Omega = np.zeros((len(views), len(views)))
             
             for i, view in enumerate(views):
-                for j, asset in enumerate(equilibrium_returns.index):
-                    if asset in view.assets:
-                        if view.view_type == "relative":
-                            P[i, j] = 1.0 / len(view.assets)
-                        else:
-                            P[i, j] = 1.0
+                if not view.assets or len(set(view.assets)) != len(view.assets):
+                    raise ValueError("each view needs a non-empty list of unique assets")
+                unknown = set(view.assets) - set(equilibrium_returns.index)
+                if unknown:
+                    raise ValueError(f"view contains unknown assets: {sorted(map(str, unknown))}")
+                if not math.isfinite(float(view.view_return)):
+                    raise ValueError("view returns must be finite")
+                if not math.isfinite(float(view.confidence)) or not 0 < view.confidence <= 1:
+                    raise ValueError("view confidence must be in (0, 1]")
+                if view.view_type not in ("absolute", "relative"):
+                    raise ValueError("view_type must be 'absolute' or 'relative'")
+                selected = [equilibrium_returns.index.get_loc(asset) for asset in view.assets]
+                complement = [j for j in range(len(equilibrium_returns)) if j not in selected]
+                P[i, selected] = 1.0 / len(selected)
+                if view.view_type == "relative":
+                    if not complement:
+                        raise ValueError("relative view requires at least one asset in its complement")
+                    P[i, complement] = -1.0 / len(complement)
                 Q[i] = view.view_return
-                # Uncertainty matrix (scaled view variance, clamped away from 0/1 singularities)
-                conf = min(max(float(view.confidence), 1e-4), 1.0 - 1e-4)
                 p_row = P[i]
                 view_var = float(p_row @ (self.tau * covariance.values) @ p_row) or 1e-4
-                Omega[i, i] = max(1e-8, ((1.0 - conf) / conf) * view_var)
+                Omega[i, i] = max(1e-12, ((1.0 - view.confidence) / view.confidence) * view_var)
         else:
-            P = view_matrix.values
+            if isinstance(view_matrix, pd.DataFrame):
+                P = view_matrix.reindex(columns=equilibrium_returns.index).to_numpy(dtype=float)
+            else:
+                P = np.asarray(view_matrix, dtype=float)
             Q = np.array([v.view_return for v in views])
+            if P.shape != (len(views), len(equilibrium_returns)) or not np.isfinite(P).all():
+                raise ValueError("view_matrix must be finite and have shape (views, assets)")
+            if not np.isfinite(Q).all():
+                raise ValueError("view returns must be finite")
             diag_vals = []
             for i, v in enumerate(views):
-                conf = min(max(float(v.confidence), 1e-4), 1.0 - 1e-4)
+                if not math.isfinite(float(v.confidence)) or not 0 < v.confidence <= 1:
+                    raise ValueError("view confidence must be in (0, 1]")
                 p_row = P[i]
                 view_var = float(p_row @ (self.tau * covariance.values) @ p_row) or 1e-4
-                diag_vals.append(max(1e-8, ((1.0 - conf) / conf) * view_var))
+                diag_vals.append(max(1e-12, ((1.0 - v.confidence) / v.confidence) * view_var))
             Omega = np.diag(diag_vals)
         
-        # Black-Litterman formula
-        tau = self.tau
-        Sigma = covariance.values
-        M = len(equilibrium_returns)
-        
-        # Posterior mean
-        tau_Sigma_inv = np.linalg.inv(tau * Sigma)
-        Omega_inv = np.linalg.inv(Omega)
-        P_Omega_inv_P = P.T @ Omega_inv @ P
-        
-        posterior_mean = np.linalg.inv(
-            tau_Sigma_inv + P_Omega_inv_P
-        ) @ (tau_Sigma_inv @ equilibrium_returns.values + P.T @ Omega_inv @ Q)
-        
-        # Posterior covariance
-        posterior_cov = np.linalg.inv(tau_Sigma_inv + P_Omega_inv_P)
-        
+        tau_sigma = self.tau * covariance.values
+        view_cov = P @ tau_sigma @ P.T + Omega
+        adjustment = tau_sigma @ P.T @ np.linalg.solve(
+            view_cov, Q - P @ equilibrium_returns.values
+        )
+        posterior_mean = equilibrium_returns.values + adjustment
+        posterior_cov = tau_sigma - tau_sigma @ P.T @ np.linalg.solve(view_cov, P @ tau_sigma)
+        posterior_cov = (posterior_cov + posterior_cov.T) / 2
         return pd.Series(posterior_mean, index=equilibrium_returns.index), pd.DataFrame(
             posterior_cov, index=equilibrium_returns.index, columns=equilibrium_returns.index
         )
@@ -471,6 +542,9 @@ class PortfolioOptimizer:
         constraints: List[Constraint] = None,
         previous_weights: pd.Series = None,
         transaction_costs: Dict[str, float] = None,
+        *,
+        scenario_returns: pd.DataFrame | None = None,
+        confidence: float = 0.95,
     ) -> OptimizationResult:
         """Optimize portfolio.
 
@@ -492,6 +566,26 @@ class PortfolioOptimizer:
                 weights=tuple(WeightEntry(f.asset_id, w) for f, w in zip(forecasts, weights))
             )
         constraints = constraints or []
+        unsupported = [c.constraint_type.value for c in constraints
+                       if c.constraint_type != ConstraintType.LONG_ONLY]
+        if unsupported:
+            raise NotImplementedError(
+                "Portfolio constraints are not implemented and cannot be ignored: "
+                + ", ".join(sorted(set(unsupported)))
+            )
+        if self.method == OptimizationMethod.CVAR:
+            if scenario_returns is None:
+                raise ValueError("CVaR requires a return-scenario matrix")
+            if previous_weights is not None or transaction_costs is not None:
+                raise NotImplementedError("CVaR transaction costs are not yet supported")
+            return self._scenario_cvar(expected_returns, scenario_returns, confidence)
+        if self.method == OptimizationMethod.EQUAL_WEIGHT:
+            if not isinstance(expected_returns, pd.Series) or expected_returns.empty:
+                raise ValueError("expected_returns must be a non-empty pandas Series")
+            if not np.isfinite(expected_returns.to_numpy(dtype=float)).all():
+                raise ValueError("expected_returns must be finite")
+        else:
+            covariance = _validated_covariance(expected_returns, covariance)
         
         if self.method == OptimizationMethod.EQUAL_WEIGHT:
             return self._equal_weight_optimization(expected_returns)
@@ -504,6 +598,9 @@ class PortfolioOptimizer:
         
         elif self.method == OptimizationMethod.HIERARCHICAL_RISK_PARITY:
             return self._hrp_optimization(covariance)
+
+        elif self.method == OptimizationMethod.MAXIMUM_DIVERSIFICATION:
+            return self._maximum_diversification_optimization(covariance)
         
         elif self.method == OptimizationMethod.MEAN_VARIANCE:
             return self._mean_variance_optimization(
@@ -517,6 +614,51 @@ class PortfolioOptimizer:
         
         else:
             raise ValueError(f"Unsupported optimization method: {self.method}")
+
+    def _scenario_cvar(self, expected_returns, scenarios, confidence):
+        """Minimize equally weighted empirical expected shortfall using a linear program.
+
+        Scenarios are simple asset returns at one common horizon. The objective
+        is z + mean(max(-R w - z, 0))/(1-confidence), with sum(w)=1 and w>=0.
+        """
+        from scipy import sparse
+
+        if not math.isfinite(confidence) or not 0 < confidence < 1:
+            raise ValueError("confidence must be finite and in (0, 1)")
+        if not isinstance(expected_returns, pd.Series) or expected_returns.empty or not expected_returns.index.is_unique:
+            raise ValueError("expected_returns must have non-empty unique asset labels")
+        if not np.isfinite(expected_returns.to_numpy(dtype=float)).all():
+            raise ValueError("expected_returns must be finite")
+        if not isinstance(scenarios, pd.DataFrame) or len(scenarios) < 2 or not scenarios.columns.is_unique:
+            raise ValueError("scenarios require at least two observations and unique asset columns")
+        if set(scenarios.columns) != set(expected_returns.index):
+            raise ValueError("scenario assets must match expected_returns")
+        returns = scenarios.loc[:, expected_returns.index].to_numpy(dtype=float)
+        if not np.isfinite(returns).all() or np.any(returns < -1):
+            raise ValueError("scenario simple returns must be finite and >= -1")
+        count, assets = returns.shape
+        cost = np.r_[np.zeros(assets), 1., np.full(count, 1. / ((1. - confidence) * count))]
+        inequalities = sparse.hstack([-sparse.csr_matrix(returns),
+                                      -sparse.csr_matrix(np.ones((count, 1))),
+                                      -sparse.eye(count)], format="csr")
+        budget = sparse.csr_matrix(np.r_[np.ones(assets), np.zeros(count + 1)].reshape(1, -1))
+        solution = optimize.linprog(cost, A_ub=inequalities, b_ub=np.zeros(count),
+                                    A_eq=budget, b_eq=[1.],
+                                    bounds=[(0., 1.)] * assets + [(None, None)] + [(0., None)] * count,
+                                    method="highs")
+        if not solution.success or not np.isfinite(solution.x).all():
+            raise ValueError(f"CVaR solver failed: {solution.message}")
+        weights = solution.x[:assets]
+        if abs(weights.sum() - 1.) > 1e-7 or np.any(weights < -1e-8):
+            raise ValueError("CVaR solver violated portfolio constraints")
+        portfolio_returns = returns @ weights
+        risk = float(np.std(portfolio_returns, ddof=1))
+        mean_return = float(expected_returns.to_numpy(dtype=float) @ weights)
+        return OptimizationResult(pd.Series(weights, index=expected_returns.index),
+                                  mean_return, risk, mean_return / risk if risk > 0 else 0.,
+                                  0., 0., True, "success",
+                                  {"cvar_loss": float(solution.fun), "confidence": confidence,
+                                   "scenario_count": count, "execution_eligible": False})
 
     def optimize_delta_omega(
         self,
@@ -701,6 +843,46 @@ class PortfolioOptimizer:
             constraints_satisfied=True,
             optimization_status="success",
         )
+
+    def _maximum_diversification_optimization(self, covariance: pd.DataFrame) -> OptimizationResult:
+        """Maximize the long-only portfolio diversification ratio."""
+        matrix = covariance.to_numpy(dtype=float)
+        asset_vol = np.sqrt(np.diag(matrix))
+        if np.any(asset_vol <= 0):
+            raise ValueError("maximum diversification requires positive asset variances")
+
+        def negative_ratio(weights):
+            numerator = float(weights @ asset_vol)
+            variance = float(weights @ matrix @ weights)
+            if variance <= 0 or not math.isfinite(variance):
+                return float("inf")
+            return -numerator / math.sqrt(variance)
+
+        result = optimize.minimize(
+            negative_ratio,
+            np.full(len(asset_vol), 1.0 / len(asset_vol)),
+            method="SLSQP",
+            bounds=[(0.0, 1.0)] * len(asset_vol),
+            constraints=[{"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0)}],
+        )
+        if not result.success or not np.isfinite(result.x).all():
+            raise ValueError(f"maximum diversification solver failed: {result.message}")
+        weights = pd.Series(result.x, index=covariance.index)
+        portfolio_var = float(weights.values @ matrix @ weights.values)
+        portfolio_risk = math.sqrt(max(portfolio_var, 0.0))
+        ratio = float(weights.values @ asset_vol) / portfolio_risk if portfolio_risk > 0 else 0.0
+        valid = abs(float(weights.sum()) - 1.0) <= 1e-8 and bool((weights >= -1e-10).all())
+        return OptimizationResult(
+            weights=weights,
+            expected_return=0.0,
+            expected_risk=portfolio_risk,
+            sharpe_ratio=0.0,
+            turnover=0.0,
+            transaction_costs=0.0,
+            constraints_satisfied=valid,
+            optimization_status="success" if valid else "failed",
+            metadata={"diversification_ratio": ratio},
+        )
     
     def _mean_variance_optimization(
         self,
@@ -712,6 +894,14 @@ class PortfolioOptimizer:
     ) -> OptimizationResult:
         """Mean-variance optimization with transaction costs"""
         n = len(expected_returns)
+        if previous_weights is not None:
+            previous_weights = previous_weights.reindex(expected_returns.index)
+            if previous_weights.isna().any() or not np.isfinite(previous_weights.values).all():
+                raise ValueError("previous_weights must contain finite weights for every asset")
+        if transaction_costs is not None:
+            rates = np.asarray([transaction_costs.get(asset, 0.0) for asset in expected_returns.index], dtype=float)
+            if not np.isfinite(rates).all() or np.any(rates < 0):
+                raise ValueError("transaction cost rates must be finite and non-negative")
         mu = expected_returns.values
         Sigma = covariance.values
         
@@ -769,8 +959,15 @@ class PortfolioOptimizer:
         
         # Calculate turnover
         turnover = 0.0
+        realized_transaction_costs = 0.0
         if previous_weights is not None:
-            turnover = np.sum(np.abs(weights - previous_weights.values)) / 2
+            traded = np.abs(weights.values - previous_weights.values)
+            turnover = float(np.sum(traded) / 2)
+            if transaction_costs is not None:
+                rates = np.asarray([transaction_costs.get(asset, 0.0) for asset in weights.index], dtype=float)
+                if not np.isfinite(rates).all() or np.any(rates < 0):
+                    raise ValueError("transaction cost rates must be finite and non-negative")
+                realized_transaction_costs = float(traded @ rates)
         
         return OptimizationResult(
             weights=weights,
@@ -778,7 +975,7 @@ class PortfolioOptimizer:
             expected_risk=portfolio_std,
             sharpe_ratio=sharpe,
             turnover=turnover,
-            transaction_costs=0.0,
+            transaction_costs=realized_transaction_costs,
             constraints_satisfied=True,
             optimization_status="success",
         )

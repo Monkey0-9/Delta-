@@ -61,6 +61,8 @@ def build_global_dataset(
     output_path: Path,
     period: str = "3y",
     expanded: bool = False,
+    start: str | None = None,
+    end: str | None = None,
 ) -> dict:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     summary: dict[str, dict] = {}
@@ -73,12 +75,22 @@ def build_global_dataset(
         tz = ZoneInfo(cal.timezone_name)
         close_t = cal.close_time_local()
 
-        hist = yf.Ticker(ticker).history(period=period, interval="1d", auto_adjust=True)
+        request = {"start": start, "end": end} if start else {"period": period}
+        hist = yf.Ticker(ticker).history(**request, interval="1d", auto_adjust=True)
         if hist is None or hist.empty:
             summary[f"{venue}:{instrument_id}"] = {"status": "UNAVAILABLE", "rows": 0}
             continue
 
-        hist = hist.dropna(subset=["Close"])
+        close_values = hist["Close"].to_numpy(dtype=float)
+        invalid_close = ~np.isfinite(close_values) | (close_values <= 0)
+        if invalid_close.any():
+            summary[f"{venue}:{instrument_id}"] = {
+                "status": "QUARANTINED", "rows": 0,
+                "provider_rows": len(hist), "unsupported_close_rows": int(invalid_close.sum()),
+                "reason": "Current log-return/price trainer cannot represent nonpositive or missing closes; entire series withheld",
+            }
+            print(f"Quarantined {venue}:{instrument_id}: unsupported close observations", flush=True)
+            continue
         raw_payload = hist[["Open", "High", "Low", "Close", "Volume"]].to_json(date_format="iso")
         source_hash = hashlib.sha256(raw_payload.encode("utf-8")).hexdigest()
 
@@ -130,6 +142,9 @@ def build_global_dataset(
                 "source_id": f"yfinance:{ticker}",
                 "source_version": str(source_version),
                 "source_hash": source_hash,
+                "timestamp_quality": "MODELED_NOT_OBSERVED",
+                "point_in_time_verified": False,
+                "execution_eligible": False,
                 "event_time": event_dt.isoformat(),
                 "published_time": published_dt.isoformat(),
                 "available_time": available_dt.isoformat(),
@@ -149,18 +164,29 @@ def build_global_dataset(
             "zero_volume_bars": zero_vol_bars,
             "nan_repaired_fields": nan_ohlcv,
             "outlier_gt25pct_returns": outlier_returns,
+            "first_date": str(hist.index.min().date()),
+            "last_date": str(hist.index.max().date()),
         }
+        print(f"Fetched {venue}:{instrument_id}: {kept} rows", flush=True)
 
-    with output_path.open("w", encoding="utf-8") as fh:
+    temporary = output_path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as fh:
         for row in rows:
             fh.write(json.dumps(row) + "\n")
 
+    temporary.replace(output_path)
     dataset_sha256 = hashlib.sha256(output_path.read_bytes()).hexdigest()
     manifest = {
         "output": str(output_path),
         "dataset_sha256": dataset_sha256,
         "total_rows": len(rows),
         "universe_size": len(universe),
+        "requested_start": start,
+        "requested_end_exclusive": end,
+        "timestamp_quality": "MODELED_NOT_OBSERVED",
+        "point_in_time_verified": False,
+        "execution_eligible": False,
+        "license_status": "Provider terms require review; no redistribution authorization established",
         "provenance": "yfinance daily auto_adjust=True (non-commercial research only; survivorship-unadjusted)",
         "pit_invariant": "event_time <= published_time <= available_time <= decision_time enforced per venue TZ",
         "instruments": summary,
@@ -175,8 +201,16 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("artifacts/datasets/global_exchanges_pit.jsonl"))
     parser.add_argument("--period", default="3y")
     parser.add_argument("--expanded", action="store_true")
+    parser.add_argument("--start", help="Requested first date, YYYY-MM-DD; overrides period")
+    parser.add_argument("--end", help="Exclusive end date, YYYY-MM-DD")
     args = parser.parse_args()
-    summary = build_global_dataset(args.output, period=args.period, expanded=args.expanded)
+    if args.start:
+        datetime.fromisoformat(args.start)
+    if args.end:
+        datetime.fromisoformat(args.end)
+        if not args.start or args.end <= args.start:
+            parser.error("--end requires --start and must follow it")
+    summary = build_global_dataset(args.output, period=args.period, expanded=args.expanded, start=args.start, end=args.end)
     print(json.dumps(summary, indent=2))
 
 

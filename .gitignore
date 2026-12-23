@@ -76,6 +76,7 @@ htmlcov/
 # Jupyter Notebooks
 .ipynb_checkpoints
 *.ipynb
+!notebooks/delta_colab_week_trainer.ipynb
 
 # Environment variables
 .env
@@ -93,6 +94,7 @@ DELTA_*.md
 # Authoritative program docs stay tracked (Group02 hygiene exception)
 !DELTA_VNEXT_PLAN.md
 !DELTA_P0_CERTIFICATION_SPRINT_PLAN.md
+!docs/DELTA_QUANT_RESEARCH_GAP_AUDIT.md
 # Archived legacy plans stay tracked via archive exception below
 !archive/legacy_plans/*.md
 parity_check_gate.exe
