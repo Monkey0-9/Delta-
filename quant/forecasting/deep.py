@@ -79,10 +79,25 @@ def _causal_seq_features(X):
     dev_mean = X - causal_mean
 
     causal_var = torch.cumsum(diff1 * diff1, dim=1) / steps
-    causal_vol = torch.sqrt(causal_var + 1e-6)
-    vol_adj_ret = diff1 / (causal_vol + 0.1)
+    causal_vol = torch.sqrt(causal_var + 1e-8)
+    # Scale-invariant causal features: normalize by causal running volatility
+    # so 100-year compounding never distorts feature magnitudes across decades.
+    inv_scale = 1.0 / (causal_vol + 1e-4)
+    norm_diff1 = (diff1 * inv_scale).clamp(-10.0, 10.0)
+    norm_diff3 = (diff3 * inv_scale).clamp(-10.0, 10.0)
+    norm_dev = (dev_mean * inv_scale).clamp(-10.0, 10.0)
+    log_vol = torch.log1p(causal_vol)
+    vol_adj_ret = (diff1 / (causal_vol + 1e-3)).clamp(-10.0, 10.0)
 
-    return torch.stack([diff1, diff3, dev_mean, causal_vol, vol_adj_ret], dim=-1)
+    return torch.stack([norm_diff1, norm_diff3, norm_dev, log_vol, vol_adj_ret], dim=-1)
+
+
+def _window_local_vol(X):
+    """Causal per-window RMS step volatility for scale-invariant residual heads."""
+    import torch
+
+    diffs = X[:, 1:] - X[:, :-1]
+    return torch.sqrt((diffs * diffs).mean(dim=1) + 1e-8).clamp(min=1e-4)
 
 
 class _SequenceForecaster:
@@ -137,17 +152,26 @@ class _SequenceForecaster:
         for module in self._modules():
             module.to(device)
 
-    def fit(self, series: np.ndarray, val_frac: float = 0.2, *, validation_series=None):
+    def fit(self, series: np.ndarray, val_frac: float = 0.2, *, validation_series=None,
+            validation_context=None):
         import torch
 
         self._fitted = False
         self.history_ = []
         train, validation = (train_val_split(series, val_frac) if validation_series is None
                              else (_series(series), _series(validation_series)))
+        if validation_context is not None:
+            if validation_series is None:
+                raise ValueError("validation_context requires explicit validation_series.")
+            context = _series(validation_context)
+            if len(context) != self._lookback:
+                raise ValueError("validation_context must contain exactly lookback observations.")
+        else:
+            context = train[-self._lookback:]
         self._mu, self._sd = _fit_stats(train)
         X, y = _windows(train, self._lookback, self._mu, self._sd)
         # Historical context may cross the boundary; validation targets never do.
-        Xv, yv = _windows(np.concatenate([train[-self._lookback:], validation]),
+        Xv, yv = _windows(np.concatenate([context, validation]),
                          self._lookback, self._mu, self._sd)
         _seeded(self._seed)
         device = self._resolve_device(len(X))
@@ -156,7 +180,7 @@ class _SequenceForecaster:
         Xv, yv = Xv.to(device), yv.to(device)
 
         params = [p for m in self._modules() for p in m.parameters()]
-        opt = torch.optim.AdamW(params, lr=self._lr, weight_decay=1e-3)
+        opt = torch.optim.AdamW(params, lr=self._lr, weight_decay=5e-3)
         scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
             opt, T_max=max(1, self._epochs), eta_min=self._lr * 0.05
         )
@@ -164,8 +188,11 @@ class _SequenceForecaster:
         for epoch in range(self._epochs):
             self._mode(True)
             total_mse = 0.0
-            for start in range(0, len(X), self._batch_size):
-                xb, yb = X[start:start + self._batch_size], y[start:start + self._batch_size]
+            gen = torch.Generator(device="cpu").manual_seed(self._seed + epoch + 1)
+            perm = torch.randperm(len(X), generator=gen).to(X.device)
+            X_ep, y_ep = X[perm], y[perm]
+            for start in range(0, len(X_ep), self._batch_size):
+                xb, yb = X_ep[start:start + self._batch_size], y_ep[start:start + self._batch_size]
                 opt.zero_grad(set_to_none=True)
                 pred = self._forward(xb)
                 if self._loss_type == "huber":
@@ -225,6 +252,53 @@ class _SequenceForecaster:
         if not math.isfinite(result):
             raise ValueError("non-finite prediction; model unavailable.")
         return result
+
+    def predict_windows(self, windows: np.ndarray, *, batch_size: int = 256) -> np.ndarray:
+        """Forecast one next observation per historical window, in bounded batches.
+
+        Each row must contain exactly lookback observations ending before its
+        target. Batching does not share information between rows or refit scaling.
+        """
+        import torch
+
+        if not self._fitted:
+            raise ValueError("model not fitted.")
+        if isinstance(batch_size, bool) or not isinstance(batch_size, int) or batch_size < 1:
+            raise ValueError("batch_size must be a positive integer.")
+        windows = np.asarray(windows, dtype=np.float64)
+        if windows.ndim != 2 or windows.shape[1] != self._lookback:
+            raise ValueError("windows must have shape (samples, lookback).")
+        self._mode(False)
+        predictions = np.empty(len(windows), dtype=np.float64)
+        with torch.inference_mode():
+            for start in range(0, len(windows), batch_size):
+                batch = windows[start:start + batch_size]
+                if not np.isfinite(batch).all():
+                    raise ValueError("windows must be finite.")
+                z = (batch - self._mu) / self._sd
+                output = self._forward(torch.tensor(z, dtype=torch.float32))
+                if output.shape != (len(batch),):
+                    raise ValueError("prediction shape does not match windows.")
+                predictions[start:start + len(batch)] = (
+                    output.cpu().numpy().astype(np.float64) * self._sd + self._mu
+                )
+        if not np.isfinite(predictions).all():
+            raise ValueError("non-finite prediction; model unavailable.")
+        return predictions
+
+    def predict_history(self, series: np.ndarray, *, start: int,
+                        batch_size: int = 256) -> np.ndarray:
+        """Rolling one-step forecasts for series[start:], using observed past only.
+
+        This is teacher-forced historical evaluation, not a recursive multi-step
+        projection. The target at i is excluded from the window [i-lookback:i].
+        """
+        values = _series(series)
+        if (isinstance(start, bool) or not isinstance(start, int)
+                or not self._lookback <= start <= len(values)):
+            raise ValueError("start must be between lookback and series length.")
+        windows = np.lib.stride_tricks.sliding_window_view(values, self._lookback)
+        return self.predict_windows(windows[start - self._lookback:-1], batch_size=batch_size)
 
 
 class LSTMForecaster(_SequenceForecaster):
@@ -416,8 +490,9 @@ class NLinearForecaster(_SequenceForecaster):
 
     def _forward(self, X):
         last = X[:, -1:]
-        anchored = X - last  # exact shift invariance
-        delta = 0.5 * self._linear(anchored) + 0.5 * self._mlp(anchored)
+        local_vol = _window_local_vol(X).unsqueeze(-1)
+        anchored = ((X - last) / local_vol).clamp(-10.0, 10.0)  # shift- & scale-invariant
+        delta = (0.5 * self._linear(anchored) + 0.5 * self._mlp(anchored)) * local_vol
         return last.squeeze(-1) + delta.squeeze(-1)
 
 
