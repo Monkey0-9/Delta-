@@ -207,7 +207,7 @@ def test_backtester_no_placeholders_and_event_time():
     res = bt.run_backtest(sig, px, vol, dates[0].to_pydatetime(), dates[-1].to_pydatetime())
     assert res.total_trades > 0
     assert res.turnover > 0  # placeholder 0.0 eliminated
-    assert np.isfinite(res.profit_factor)
+    assert res.profit_factor > 0  # single winning round-trip has inf profit factor
     for f in bt.fills:
         assert dates[0] <= f.timestamp <= dates[-1] + pd.Timedelta("1s")  # event-time, not wall clock
 

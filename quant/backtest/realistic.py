@@ -735,8 +735,9 @@ class RealisticBacktester:
                             timestamp=date,
                         )
                         
-                        # Create order book from the day's price (no invented
-                        # liquidity: fail-closed handled in the fill simulator).
+                        # NOTE (Audit Q-003): Legacy daily-bar backtest synthesizes
+                        # a stub order book from close price; results are NOT
+                        # execution-grade unless real L2/L3 quotes are supplied.
                         px = float(current_prices.get(symbol, float("nan")))
                         if not np.isfinite(px):
                             continue
@@ -790,22 +791,53 @@ class RealisticBacktester:
         # Calmar ratio
         calmar_ratio = annualized_return / abs(max_drawdown) if max_drawdown != 0 else 0
         
-        # Win rate / profit factor / avg trade: round-trip accounting on cash
-        # flows (buys = outflow, sells = inflow). Legacy code counted BUY fills
-        # as "wins" by construction — replaced with P&L-based measurement.
-        cash_flows = []
+        # Win rate / profit factor / avg trade: matched average-cost inventory
+        # accounting for realized round-trip P&L (Audit Q-004).
+        # Opening a trade does not count as a win or loss; closing/reducing
+        # a position realizes (exit_px - avg_cost) * closed_qty - commission.
+        pos_qty: dict[str, float] = {}
+        pos_avg_cost: dict[str, float] = {}
+        round_trip_pnls: list[float] = []
         for t in self.trade_history:
-            signed = -t["price"] * t["quantity"] - t["commission"] \
-                if t.get("side") in ["BUY", "buy", "COVER", "cover"] \
-                else t["price"] * t["quantity"] - t["commission"]
-            cash_flows.append(signed)
+            sym = t.get("symbol", "")
+            side_str = str(t.get("side", "")).upper()
+            qty = float(t["quantity"])
+            px = float(t["price"])
+            comm = float(t.get("commission", 0.0))
+            signed_qty = qty if side_str in ("BUY", "COVER") else -qty
+
+            cur_qty = pos_qty.get(sym, 0.0)
+            cur_cost = pos_avg_cost.get(sym, 0.0)
+
+            if cur_qty == 0.0 or (cur_qty > 0 and signed_qty > 0) or (cur_qty < 0 and signed_qty < 0):
+                # Opening or adding to existing position
+                new_qty = cur_qty + signed_qty
+                new_notional = abs(cur_qty) * cur_cost + abs(signed_qty) * px
+                pos_qty[sym] = new_qty
+                pos_avg_cost[sym] = new_notional / abs(new_qty) if new_qty != 0.0 else 0.0
+            else:
+                # Reducing or flipping existing position
+                closed_qty = min(abs(cur_qty), abs(signed_qty))
+                direction = 1.0 if cur_qty > 0 else -1.0
+                realized_pnl = direction * (px - cur_cost) * closed_qty - comm
+                round_trip_pnls.append(realized_pnl)
+
+                new_qty = cur_qty + signed_qty
+                pos_qty[sym] = new_qty
+                if new_qty == 0.0:
+                    pos_avg_cost[sym] = 0.0
+                elif (cur_qty > 0 and new_qty < 0) or (cur_qty < 0 and new_qty > 0):
+                    # Flipped to opposite side at the fill price
+                    pos_avg_cost[sym] = px
+
         n_trades = len(self.trade_history)
-        gains = sum(c for c in cash_flows if c > 0)
-        losses = -sum(c for c in cash_flows if c < 0)
-        wins = sum(1 for c in cash_flows if c > 0)
-        win_rate = wins / n_trades if n_trades else 0.0
+        n_round_trips = len(round_trip_pnls)
+        gains = sum(p for p in round_trip_pnls if p > 0)
+        losses = -sum(p for p in round_trip_pnls if p < 0)
+        wins = sum(1 for p in round_trip_pnls if p > 0)
+        win_rate = wins / n_round_trips if n_round_trips else 0.0
         profit_factor = (gains / losses) if losses > 0 else (float("inf") if gains > 0 else 0.0)
-        avg_trade_return = (sum(cash_flows) / n_trades / self.initial_capital) if n_trades else 0.0
+        avg_trade_return = (sum(round_trip_pnls) / n_round_trips / self.initial_capital) if n_round_trips else 0.0
         gross_notional = sum(t["price"] * t["quantity"] for t in self.trade_history)
         turnover = gross_notional / self.initial_capital if self.initial_capital else 0.0
         

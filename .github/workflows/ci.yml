@@ -26,7 +26,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: pip install --retries 10 --default-timeout 120 --extra-index-url https://download.pytorch.org/whl/cpu torch
       - run: pip install --retries 5 -e ".[dev,research,ml]" maturin
-      - run: maturin develop --release -m core_rs/delta_py/Cargo.toml
+      - run: |
+          maturin build --release -m core_rs/delta_py/Cargo.toml -i python --out /tmp/delta-wheels
+          pip install --force-reinstall --no-deps /tmp/delta-wheels/*.whl
       - run: mkdir -p execution/java_gateway/bin && javac -d execution/java_gateway/bin execution/java_gateway/src/delta/execution/*.java
       - run: |
           mkdir -p native/build
