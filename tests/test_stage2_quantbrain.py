@@ -65,7 +65,7 @@ def test_fm_quantization_opt_out(monkeypatch):
         observed.update(kwargs)
         return object()
     monkeypatch.setattr(qlora.AutoModelForCausalLM, "from_pretrained", load)
-    _, actual = qlora._load_model(qlora.TrainingConfig("local", "unused", use_qlora=False))
+    _, actual = qlora._load_model(qlora.TrainingConfig("local", "unused", use_qlora=False, local_files_only=True))
     assert not actual
     assert "quantization_config" not in observed
 

@@ -295,6 +295,8 @@ python -m pytest tests/test_cli_learning_ledger.py tests/test_cli_truthfulness.p
 
 | Document | Purpose |
 | :--- | :--- |
+| [docs/ARCHITECTURE_DIAGRAMS.md](docs/ARCHITECTURE_DIAGRAMS.md) | **System Architecture & UML Diagrams** (Component, Class, Sequence, State, Activity, ER, Deployment) |
+| [docs/SYSTEM_ARCHITECTURE.md](docs/SYSTEM_ARCHITECTURE.md) | Authoritative system architecture invariants & bounded contexts |
 | [USER_GUIDE.md](USER_GUIDE.md) | Operator & user guide (TUI navigation, slash commands, workflows, kill switch) |
 | [README_PERFORMANCE.md](README_PERFORMANCE.md) | Multi-language native architecture (`core_rs`, `delta_native`, Java execution plane) |
 | [BENCHMARKS.md](BENCHMARKS.md) | Empirical hardware latency & throughput measurements |

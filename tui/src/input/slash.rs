@@ -39,6 +39,14 @@ impl SlashCompleter {
     pub fn resolve_matches(query: &str) -> Vec<SlashMatch> {
         let q = query.to_lowercase();
         let all_commands = [
+            ("/style", "Select scalping, intraday, swing, positional or investment"),
+            ("/capabilities", "Show implementation status and remaining requirements"),
+            ("/method", "Select quant, momentum, fundamental or algorithmic research"),
+            ("/instrument", "Select equities, options or futures; inspect readiness"),
+            ("/train", "Train on local daily histories and report held-out evidence"),
+            ("/research", "Research a symbol using the selected trading style"),
+            ("/quant", "Quant analytics for the selected trading style"),
+            ("/backtest", "Walk-forward feature benchmark for the selected horizon"),
             ("/fdata", "Live financial-data quote with depth & book"),
             ("/fetch:fetch:mcp", "Fetch a URL and extract its content"),
             ("/fork", "Fork session into isolated branch"),
@@ -53,7 +61,7 @@ impl SlashCompleter {
             ("/forecast", "Future price direction & return forecast (buy lows/sell highs)"),
             ("/risk", "Institutional risk & Black-Scholes Greeks (Delta, Gamma, Vega)"),
             ("/sentinel", "24/7 AI portfolio watcher & automated loss kill switch"),
-            ("/algo", "Generate top 0.001% quant algo-trading code (StatArb/VWAP)"),
+            ("/algo", "Generate research templates (StatArb/VWAP/momentum)"),
             ("/ask", "Local quant FM finance Q&A & conversational partner"),
             ("/key", "Configure frontier model API key (Anthropic/OpenAI/Astro)"),
             ("/crash", "Portfolio crash warning & regime hedge indicator"),

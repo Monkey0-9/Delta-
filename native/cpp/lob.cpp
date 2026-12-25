@@ -33,11 +33,12 @@ struct Book {
 void sweep_buy(Book* b, Node& in, std::vector<Fill>& out) {
     while (in.qty > 0) {
         auto it = b->asks.begin();
-        while (it != b->asks.end() && (it->second.empty() || it->first > in.price)) {
-            if (it->second.empty()) { auto e = it++; b->asks.erase(e); }
-            else ++it;
+        while (it != b->asks.end() && it->second.empty()) {
+            auto e = it++;
+            b->asks.erase(e);
         }
-        if (it == b->asks.end()) {
+        // Asks are ascending: if the best ask cannot cross, no worse ask can.
+        if (it == b->asks.end() || it->first > in.price) {
             b->bids[in.price].push_back(in);
             break;
         }
@@ -56,11 +57,12 @@ void sweep_buy(Book* b, Node& in, std::vector<Fill>& out) {
 void sweep_sell(Book* b, Node& in, std::vector<Fill>& out) {
     while (in.qty > 0) {
         auto it = b->bids.begin();
-        while (it != b->bids.end() && (it->second.empty() || it->first < in.price)) {
-            if (it->second.empty()) { auto e = it++; b->bids.erase(e); }
-            else ++it;
+        while (it != b->bids.end() && it->second.empty()) {
+            auto e = it++;
+            b->bids.erase(e);
         }
-        if (it == b->bids.end()) {
+        // Bids are descending: if the best bid cannot cross, no worse bid can.
+        if (it == b->bids.end() || it->first < in.price) {
             b->asks[in.price].push_back(in);
             break;
         }

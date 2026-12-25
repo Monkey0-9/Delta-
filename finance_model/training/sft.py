@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
 
 from datasets import load_dataset
 
@@ -43,11 +44,14 @@ def train(
     epochs: float = 1.0,
     learning_rate: float = 2e-4,
     seed: int = 20260925,
+    revision: str | None = None,
+    local_files_only: bool = False,
 ) -> None:
 
-    dataset = load_dataset(
+    local_dataset = Path(dataset_path).resolve(strict=True)
+    dataset = load_dataset(  # nosec B615 -- built-in JSON reader over an existing local path
         "json",
-        data_files=dataset_path,
+        data_files=str(local_dataset),
         split="train",
     )
     prepare_sft_dataset(dataset)
@@ -60,6 +64,8 @@ def train(
         learning_rate=learning_rate,
         gradient_accumulation_steps=16,
         seed=seed,
+        revision=revision,
+        local_files_only=local_files_only,
     )
 
 
@@ -108,6 +114,8 @@ def main() -> None:
         default=20260925,
     )
 
+    parser.add_argument("--revision", help="Immutable model Hub commit")
+    parser.add_argument("--local-files-only", action="store_true")
     args = parser.parse_args()
 
     train(
@@ -118,6 +126,8 @@ def main() -> None:
         epochs=args.epochs,
         learning_rate=args.learning_rate,
         seed=args.seed,
+        revision=args.revision,
+        local_files_only=args.local_files_only,
     )
 
 

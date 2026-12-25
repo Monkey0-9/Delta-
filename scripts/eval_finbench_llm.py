@@ -12,6 +12,7 @@ from peft import PeftModel
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from finance_model.finbench import FINBench, finbench_dataset, finbench_v2_dataset
+from finance_model.model_source import model_revision
 
 
 def _format_prompt(prompt: str) -> str:
@@ -42,19 +43,26 @@ def main() -> None:
     parser.add_argument("--adapter", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--local-files-only", action="store_true")
+    parser.add_argument("--revision", help="Immutable base-model Hub commit")
     args = parser.parse_args()
     if args.output.exists():
         parser.error("Output exists; choose a fresh report path")
+    revision = model_revision(args.base_model, args.revision, local_files_only=args.local_files_only)
+    if not args.adapter.is_dir():
+        parser.error("Adapter must be an existing local directory")
 
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     dtype = torch.bfloat16 if torch.cuda.is_available() and torch.cuda.is_bf16_supported() else torch.float32
 
-    tokenizer = AutoTokenizer.from_pretrained(args.base_model, local_files_only=args.local_files_only)
+    tokenizer = AutoTokenizer.from_pretrained(  # nosec B615 -- immutable revision or local/offline validated above
+        args.base_model, revision=revision, local_files_only=args.local_files_only, trust_remote_code=False)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
-    base = AutoModelForCausalLM.from_pretrained(
+    base = AutoModelForCausalLM.from_pretrained(  # nosec B615 -- same validated source as tokenizer
         args.base_model,
+        revision=revision,
+        trust_remote_code=False,
         torch_dtype=dtype,
         local_files_only=args.local_files_only,
     ).to(device)
@@ -79,6 +87,7 @@ def main() -> None:
 
     report = {
         "base_model": args.base_model,
+        "base_model_revision": revision,
         "adapter": str(args.adapter),
         "device": str(device),
         "execution_eligible": False,

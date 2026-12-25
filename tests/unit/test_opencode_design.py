@@ -141,19 +141,20 @@ def test_quant_numerical_formatting():
     assert format_quant_num(18.2, kind="bps", explicit_sign=True) == "+18.2 bps"
 
 
-def test_opencode_terminal_integration():
+def test_opencode_terminal_integration(monkeypatch):
     backend = ExistingSystemBackend()
     term = OpenCodeTerminal(backend)
     
     # Automation command
     auto_resp, _ = term.handle("/automation")
-    assert "AUTOMATIONS" in auto_resp
-    assert "[Create] [Pause] [Resume] [History]" in auto_resp
+    assert "AUTO bounds:" in auto_resp
+    assert "UNAVAILABLE [SOURCE/no-scheduler]" in auto_resp
+    assert "Morning portfolio review" not in auto_resp
 
     # Finance agent command
+    monkeypatch.setattr(term._os.brain, "chat", lambda question: "UNAVAILABLE: model offline")
     agent_resp, _ = term.handle("/finance-agent NVDA")
-    assert "Analyzing NVDA..." in agent_resp
-    assert "[Open analysis ↗] [Run research] [Simulate]" in agent_resp
+    assert agent_resp == "UNAVAILABLE: model offline"
 
     # Kill switch command
     halt_resp, _ = term.handle("/kill CONFIRM")

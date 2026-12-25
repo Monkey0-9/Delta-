@@ -12,6 +12,9 @@ Validates:
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
+
+import pytest
 
 from typer.testing import CliRunner
 
@@ -160,20 +163,49 @@ def test_macro_regimes():
 # 4. Social Sentiment & Analyst Consensus Tests
 # ==============================================================================
 
-def test_social_sentiment_and_divergence():
+def test_social_sentiment_and_divergence(monkeypatch):
+    import yfinance as yf
+
+    # Test fixtures only: unit checks must not depend on live provider uptime.
+    responses = {
+        "NVDA": {"recommendationKey": "strong_buy", "targetMeanPrice": 150.0,
+                 "numberOfAnalystOpinions": 40, "recommendationMean": 1.5},
+        "TSLA": {"recommendationKey": "hold", "targetMeanPrice": 250.0,
+                 "numberOfAnalystOpinions": 30, "recommendationMean": 3.0},
+    }
+    monkeypatch.setattr(yf, "Ticker", lambda symbol: SimpleNamespace(info=responses[symbol]))
     engine = SocialSentimentEngine()
 
-    # Live NVDA analyst consensus via yfinance
     s_nvda = engine.get_social_sentiment("NVDA")
     assert s_nvda.wall_st_consensus in ("STRONG_BUY", "BUY", "HOLD", "SELL", "STRONG_SELL")
     assert s_nvda.analyst_coverage_count > 0
     assert s_nvda.wall_st_price_target > 0.0
     assert s_nvda.provenance == "TIER2_ANALYST"
+    assert s_nvda.wall_st_consensus == "STRONG_BUY"
+    assert s_nvda.divergence_signal == "CONVERGENT_BULLISH"
 
-    # Live TSLA analyst consensus via yfinance
     s_tsla = engine.get_social_sentiment("TSLA")
     assert s_tsla.wall_st_consensus in ("STRONG_BUY", "BUY", "HOLD", "SELL", "STRONG_SELL")
     assert s_tsla.analyst_coverage_count > 0
+    assert s_tsla.wall_st_consensus == "HOLD"
+    assert s_tsla.divergence_signal == "NEUTRAL"
+
+
+@pytest.mark.parametrize("provider_error", [False, True])
+def test_social_sentiment_unavailable(monkeypatch, provider_error):
+    import yfinance as yf
+
+    def ticker(symbol):
+        if provider_error:
+            raise RuntimeError("Provider unavailable")
+        return SimpleNamespace(info={})
+
+    monkeypatch.setattr(yf, "Ticker", ticker)
+    result = SocialSentimentEngine().get_social_sentiment("NVDA")
+    assert result.wall_st_consensus == "UNAVAILABLE"
+    assert result.provenance == "UNAVAILABLE"
+    assert result.analyst_coverage_count == 0
+    assert result.wall_st_price_target == 0.0
 
 
 # ==============================================================================

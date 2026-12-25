@@ -102,3 +102,22 @@ def test_add_many_matches_sequential():
     finally:
         m.close()
     assert got == exp
+
+
+@pytest.mark.parametrize("resting_side", ["buy", "sell"])
+def test_non_crossing_best_price_and_multilevel_sweep(resting_side):
+    """Stopping at the best level must preserve price/time priority on both sides."""
+    opposite = "sell" if resting_side == "buy" else "buy"
+    prices = range(100, 160) if resting_side == "sell" else range(100, 40, -1)
+    orders = [(f"r{i}", resting_side, Decimal(px), Decimal(2))
+              for i, px in enumerate(prices)]
+    orders += [("no-cross", opposite, Decimal(99 if opposite == "buy" else 101), Decimal(1)),
+               ("cross-best", opposite, Decimal(100), Decimal(1)),
+               ("sweep", opposite, Decimal(130 if opposite == "buy" else 70), Decimal(65))]
+    expected = PriceTimeMatcher()
+    matcher = lob.NativeMatcher()
+    try:
+        for order in orders:
+            assert matcher.add(*order) == expected.add(*order)
+    finally:
+        matcher.close()

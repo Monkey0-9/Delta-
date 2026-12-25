@@ -94,11 +94,13 @@ class ShadowRunner:
                 "mismatch_rate": (len(mism) / len(rows)) if rows else 0.0}
 
     def soak_artifact(self, candidate_id: str, days: int = 14) -> dict:
-        """Wall-clock soak evidence (the one gate that cannot be unit-tested).
+        """Decision summary only; the requested days are not elapsed-time evidence.
 
-        days = distinct decision dates observed; needs >= 14 with zero downtime.
+        This runner does not record feed provenance, timestamps or continuity.
+        It therefore cannot certify a continuous live-data shadow soak.
         """
         rows = [r for r in self.decisions if r.candidate_id == candidate_id]
         return {"candidate_id": candidate_id, "observations": len(rows),
-                "days_claimed": days, "soak_complete": days >= 14,
-                "verdict": "SOAK_COMPLETE" if days >= 14 else "SOAK_INCOMPLETE"}
+                "days_requested": days, "soak_complete": False,
+                "verdict": "SOAK_INCOMPLETE", "live_data": False,
+                "reason": "Continuous timestamped live-feed evidence is not recorded by ShadowRunner"}

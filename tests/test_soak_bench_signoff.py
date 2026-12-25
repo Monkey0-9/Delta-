@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sys
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, ".")
@@ -158,6 +159,45 @@ def test_soak_shadow_never_submits_live_and_emits_incomplete(tmp_path):
     assert "never claims SOAK_COMPLETE" in r["scope_note"]
 
 
+def test_slow_bounded_soak_cannot_become_live_evidence(tmp_path, monkeypatch):
+    import soak_shadow
+    ticks = iter([0., float(15 * 86400)])
+    monkeypatch.setattr(soak_shadow.time, "perf_counter", lambda: next(ticks))
+    report = soak_shadow.run(tmp_path, cycles=1)
+    assert report["duration_s"] >= 14 * 86400
+    assert report["soak_complete"] is False
+    assert report["status"] == "INCOMPLETE"
+
+
+def _continuous_soak_fixture():
+    # Deliberately constructed test telemetry, never emitted as real evidence.
+    return {"soak": "continuous-shadow", "status": "SOAK_COMPLETE", "soak_complete": True,
+            "verdict": "PASS", "live_data": True, "duration_s": 14 * 86400,
+            "heartbeat_interval_s": 60, "max_gap_s": 60, "samples": 14 * 1440 + 1,
+            "downtime_s": 0, "errors": 0, "reconcile_mismatches": 0,
+            "mirror_diffs": 0, "broker_submits": 0,
+            "started_utc": "2020-01-01T00:00:00Z", "ended_utc": "2020-01-15T00:00:00Z",
+            "source_ids": ["test-fixture"]}
+
+
+@pytest.mark.parametrize("change", [
+    {"duration_s": 1}, {"live_data": False}, {"errors": 1}, {"max_gap_s": 1000},
+    {"samples": 2}, {"duration_s": float("nan")}, {"broker_submits": 1},
+    {"downtime_s": 1}, {"source_ids": []}, {"heartbeat_interval_s": 86400},
+    {"ended_utc": "2099-01-15T00:00:00Z"},
+])
+def test_live_soak_gate_rejects_incomplete_or_invalid_telemetry(change):
+    from signoff import _soak_wallclock
+    payload = {**_continuous_soak_fixture(), **change}
+    assert _soak_wallclock(payload, "ok")[0] == "HOLD"
+
+
+def test_live_soak_gate_requires_more_than_completion_boolean():
+    from signoff import _soak_wallclock
+    assert _soak_wallclock({"soak_complete": True}, "ok")[0] == "HOLD"
+    assert _soak_wallclock(_continuous_soak_fixture(), "ok")[0] == "PASS"
+
+
 def test_bench_unmeasured_kernels_are_unavailable_and_stamped(tmp_path):
     from bench_certify import run
     r = run(tmp_path, n_firewall=50, n_journal=50, n_gateway=10, n_lob=500)
@@ -173,8 +213,11 @@ def test_bench_unmeasured_kernels_are_unavailable_and_stamped(tmp_path):
     fw = comps["firewall_check"]
     assert fw["p99_9_us"] >= fw["p99_us"] > 0 and fw["measured_utc"]
     assert r["machine"]["measured_utc"] and "ram_gb" in r["machine"]
-    assert comps["native_lob"]["verdict"] in ("FAIL", "UNMEASURED")
-    assert comps["firewall_check"]["verdict"] == "FAIL"  # ~300µs p99 vs 7µs target
+    lob = comps["native_lob"]
+    if lob["verdict"] != "UNMEASURED":
+        measured = max(lob["ops_per_s"], lob["batched_cpp_ops_per_s"])
+        assert lob["verdict"] == ("PASS" if measured >= lob["target_ops"] else "FAIL")
+    assert fw["verdict"] == ("PASS" if fw["p99_us"] <= fw["target_us"] else "FAIL")
 
 
 def test_signoff_empty_tree_defaults_no_go(tmp_path):

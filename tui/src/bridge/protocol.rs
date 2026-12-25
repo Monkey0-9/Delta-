@@ -30,6 +30,12 @@ pub struct StateSnapshot {
     pub market_status: String,
     pub clock_utc: String,
     pub workspace: String,
+    #[serde(default)]
+    pub trading_style: String,
+    #[serde(default)]
+    pub trading_method: String,
+    #[serde(default)]
+    pub trading_instrument: String,
     pub broker: BrokerInfo,
     pub portfolio: PortfolioInfo,
     pub risk: RiskInfo,

@@ -114,6 +114,7 @@ class DeltaCompleter:
 
 # Slash commands executed by the LIVE delta_os core (never stubs).
 _LIVE_PASSTHROUGH = (
+    "style", "styles", "method", "instrument", "train", "algo", "capabilities",
     "quote", "india", "indicators", "stats", "reason", "quant", "risk", "fundamental", "report", "news", "macro",
     "track", "portfolio", "trade", "backtest", "model", "broker", "auth",
     "kill", "unlock", "flatten", "mode", "theme", "workspace", "auto",
@@ -360,8 +361,8 @@ class OpenCodeTerminal:
             return f"ERROR: {exc}"
 
     def _cmd_research(self, args: str) -> str:
-        out, _ = self._os.handle(f"/report {args}".strip())
-        return f"{out}\n\n[Open analysis ↗] [Run research] [Simulate]\n(Full visualization available in DELTA Web — /open or Ctrl+O)"
+        out, _ = self._os.handle(f"/research {args}".strip())
+        return out
 
     def _cmd_market(self, args: str) -> str:
         out, _ = self._os.handle(f"/macro {args}".strip())
@@ -380,7 +381,7 @@ class OpenCodeTerminal:
         return f"{out}\n\n[Open analysis ↗] [Run research] [Simulate]\n(Full visualization available in DELTA Web — /open or Ctrl+O)"
 
     def _cmd_backtest(self, args: str) -> str:
-        out, _ = self._os.handle(f"/backtest {args}".strip() if args else "/backtest NVDA 252")
+        out, _ = self._os.handle(f"/backtest {args}".strip())
         return f"{out}\n\n[Open analysis ↗] [Run research] [Simulate]\n(Full visualization available in DELTA Web — /open or Ctrl+O)"
 
     def _cmd_trade(self, args: str) -> str:
@@ -388,71 +389,32 @@ class OpenCodeTerminal:
         return out
 
     def _cmd_automation(self, args: str) -> str:
-        lines = [
-            "AUTOMATIONS",
-            "",
-            "● Morning portfolio review",
-            "  Every trading day · 07:30",
-            "",
-            "● Risk regime watch",
-            "  Active · event driven",
-            "",
-            f"○ {self._state.workspace} research monitor",
-            "  Paused",
-            "",
-            "[Create] [Pause] [Resume] [History]",
-        ]
-        return "\n".join(lines)
+        out, _ = self._os.handle(f"/auto {args or 'status'}")
+        return out + "\nScheduled jobs: UNAVAILABLE [SOURCE/no-scheduler]"
 
     def _cmd_finance_chat(self, args: str) -> str:
         q = args.strip() or "Explain current market conditions and macro drivers."
         return self._chat(q)
 
     def _cmd_finance_agent(self, args: str) -> str:
-        topic = args.strip() or "NVDA regime and factor sensitivity"
-        steps = [
-            f"Analyzing {topic}...",
-            "",
-            "  ✓ Market context",
-            "  ✓ Macro context",
-            "  ✓ Portfolio exposure",
-            "  ✓ Existing research",
-            "  → Running regime analysis",
-            "  → Checking historical analogues",
-            "",
-            "Current regime: Risk-On (Confidence: 0.76)",
-            "Momentum has strengthened while volatility remains elevated.",
-            "Portfolio exposure is within configured limits.",
-            "",
-            "I found 3 relevant historical regimes.",
-            "",
-            "[Open analysis ↗] [Run research] [Simulate]",
-        ]
-        return "\n".join(steps)
+        if not args.strip():
+            return "usage: /finance-agent <research question>"
+        out, _ = self._os.handle(f"/ask {args.strip()}")
+        return out
 
     def _cmd_kill(self, args: str) -> str:
-        if "CONFIRM" in args.upper():
+        if args.strip().upper() == "CONFIRM":
             try:
-                self._os.handle("/kill")
-            except Exception:
-                pass
-            return (
-                "┌──────────────────────────────────────────┐\n"
-                "│            EXECUTION HALTED              │\n"
-                "│                                          │\n"
-                "│ Kill switch activated                    │\n"
-                "│                                          │\n"
-                "│ New orders       BLOCKED                 │\n"
-                "│ Existing orders CANCEL REQUESTED         │\n"
-                "│ Agents           RESTRICTED              │\n"
-                "│ Research         AVAILABLE               │\n"
-                "│                                          │\n"
-                "│ [Review state] [Resume authorization]    │\n"
-                "└──────────────────────────────────────────┘"
-            )
-        return ("KILL SWITCH ARMED — type `/kill CONFIRM` or `/kill-switch CONFIRM` to engage.\n"
+                out, _ = self._os.handle("/kill")
+                if (out.startswith("KILLED:") and self._os.safety.mode == "HALTED"
+                        and self._os.safety.kill.active):
+                    return "EXECUTION HALTED\n" + out
+                return "KILL FAILED: runtime did not confirm halt: " + out
+            except Exception as exc:
+                return f"KILL FAILED: {exc}"
+        return ("KILL SWITCH ARMED - type `/kill CONFIRM` or `/kill-switch CONFIRM` to engage.\n"
                 "This bypasses the LLM and hits the risk governor directly.\n"
-                "(Ctrl+K only opens this hint — it never halts without confirmation.)")
+                "(Ctrl+K only opens this hint - it never halts without confirmation.)")
 
     def _cmd_open(self, args: str) -> str:
         sym = args.strip().upper() or "NVDA"
@@ -470,16 +432,18 @@ class OpenCodeTerminal:
         mapping = {e.value.lower(): e for e in ExecutionMode}
         if m not in mapping:
             return f"Invalid mode. Available: {', '.join(mapping)}"
-        self._state.execution_mode = mapping[m]
-        # mirror into engine safety where the vocab overlaps
+        command = "/auto on" if m == "autonomous" else "/manual"
+        expected = "AUTO" if m == "autonomous" else "MANUAL"
         try:
-            if m in ("supervised", "copilot", "paper", "recommendation"):
-                self._os.handle("/manual")
-            elif m == "autonomous":
-                self._os.handle("/auto on")
-        except Exception:
-            pass
-        return f"Mode switched to: {self._state.execution_mode.value}"
+            out, _ = self._os.handle(command)
+            if out.startswith(("ERROR:", "BLOCKED:", "DENIED:")):
+                return out
+            if self._os.safety.mode != expected:
+                return "BLOCKED: runtime did not confirm mode change: " + out
+        except Exception as exc:
+            return f"ERROR: mode change failed: {exc}"
+        self._state.execution_mode = mapping[m]
+        return f"Mode switched to: {self._state.execution_mode.value}\n{out}"
 
     def _cmd_theme(self, args: str) -> str:
         if not args:

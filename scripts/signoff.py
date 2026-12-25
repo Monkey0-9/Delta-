@@ -16,8 +16,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import math
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 sys.path.insert(0, ".")
@@ -125,9 +127,47 @@ def _soak_wallclock(payload: dict | None, note: str) -> tuple[str, str]:
         return "UNKNOWN", note
     if note != "ok":
         return "UNKNOWN", note
-    if payload.get("soak_complete") is True or payload.get("status") == "SOAK_COMPLETE":
-        return "PASS", "14-day wall-clock SOAK_COMPLETE"
-    return "HOLD", "bounded soak only — 14-day wall-clock open (Sprint-10)"
+    if (payload.get("soak") != "continuous-shadow"
+            or payload.get("status") != "SOAK_COMPLETE"
+            or payload.get("soak_complete") is not True
+            or payload.get("live_data") is not True
+            or payload.get("verdict") != "PASS"):
+        return "HOLD", "continuous live-data soak evidence required; completion flags alone are insufficient"
+    try:
+        values = {}
+        for key in ("duration_s", "heartbeat_interval_s", "max_gap_s", "samples",
+                    "downtime_s", "errors", "reconcile_mismatches", "mirror_diffs",
+                    "broker_submits"):
+            value = payload[key]
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"invalid {key}")
+            values[key] = value
+        if values["duration_s"] < 14 * 24 * 3600:
+            raise ValueError("less than 14 measured days")
+        if not 0 < values["heartbeat_interval_s"] <= 60:
+            raise ValueError("heartbeat interval must be at most 60 seconds")
+        if not 0 < values["max_gap_s"] <= 2 * values["heartbeat_interval_s"]:
+            raise ValueError("heartbeat continuity gap")
+        if (not isinstance(payload["samples"], int)
+                or values["samples"] < math.ceil(values["duration_s"] / values["heartbeat_interval_s"])):
+            raise ValueError("insufficient observed heartbeats")
+        for key in ("downtime_s", "errors", "reconcile_mismatches", "mirror_diffs", "broker_submits"):
+            if values[key] != 0:
+                raise ValueError(f"nonzero {key}")
+        started = datetime.fromisoformat(payload["started_utc"].replace("Z", "+00:00"))
+        ended = datetime.fromisoformat(payload["ended_utc"].replace("Z", "+00:00"))
+        if started.utcoffset() is None or ended.utcoffset() is None:
+            raise ValueError("timezone required")
+        if abs((ended - started).total_seconds() - values["duration_s"]) > 5:
+            raise ValueError("duration disagrees with timestamps")
+        if (ended - datetime.now(timezone.utc)).total_seconds() > 60:
+            raise ValueError("future completion timestamp")
+        sources = payload.get("source_ids")
+        if not isinstance(sources, list) or not sources or not all(isinstance(s, str) and s.strip() for s in sources):
+            raise ValueError("live-feed source identities missing")
+    except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as exc:
+        return "HOLD", f"continuous soak evidence incomplete: {exc}"
+    return "PASS", "14-day continuous live-data telemetry checks passed; independent sign-off still required"
 
 
 def _ci_evidence(root: Path) -> tuple[str, str]:

@@ -294,6 +294,9 @@ def test_tui_bridge_json_rpc_schema_parity():
     """Verify that Python bridge output strictly conforms to the Rust Ratatui StateSnapshot schema."""
     bridge = DeltaBridge()
     state = bridge.get_state()
+    assert state["trading_style"] == bridge.term.trading_style
+    assert state["trading_method"] == bridge.term.trading_method
+    assert state["trading_instrument"] == bridge.term.trading_instrument
 
     # Required top-level keys
     assert "portfolio" in state

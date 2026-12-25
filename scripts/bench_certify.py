@@ -197,9 +197,11 @@ def bench_lob(n: int = 20000) -> dict:
         "batched_cpp_ops_per_s": batch_ops,
         "rust_pyo3_single_ops_per_s": rust_ops,
         "target_ops": LOB_TARGET_OPS,
+        "workload": "non-crossing resting inserts; 100 price levels; preallocated batch buffers",
         "bottleneck_note": (
             "Python single-order NativeMatcher.add allocates ctypes buffers and Decimal per call; "
-            "C++ delta_lob_add_batch reaches multi-M ops/s but std::map/std::deque still prevents 10M ops/s."
+            "the C++ batch measurement excludes Python conversion and buffer preparation. "
+            "This workload does not certify crossing-order matching throughput."
         ),
         "verdict": "PASS" if max(single_ops, batch_ops) >= LOB_TARGET_OPS else "FAIL",
     }

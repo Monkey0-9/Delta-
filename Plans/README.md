@@ -4,6 +4,10 @@ Authoritative build plans live here. `DELTA_VNEXT_PLAN.md` (repo root) remains t
 frozen program order; these files are its full working detail. No duplicates:
 the TUI deep-dive is the expanded UI-1→UI-5 companion of the master plan.
 
+* `2026-12-25-completion-review.md` - Current continuation: trading-style and
+  training verification, corrected backtest accounting/cache/provenance,
+  bounded soak/recovery evidence and explicit open production requirements.
+* `2026-12-24-verification.md` - Prior full-suite run and OSINT test isolation fix.
 * `2026-10-07-model-switch-fix.md` — THE v2.2 record. User-reported switch/MCP/think/key
   failures reproduced live, root-caused, fixed (routing pins, persist, agent
   default, bleed), temp-vault key E2E. `test_model_switch` 9/9.

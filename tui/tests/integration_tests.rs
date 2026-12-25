@@ -142,6 +142,9 @@ fn test_mode_visibility_and_snapshot_consumption() {
         mode: "LIVE".into(),
         safety_mode: "ARMED".into(),
         workspace: "PROD_DESK".into(),
+        trading_style: "swing".into(),
+        trading_method: "momentum".into(),
+        trading_instrument: "equity".into(),
         broker: BrokerInfo {
             name: "LiveDMA".into(),
             connected: Some(true),
@@ -243,6 +246,9 @@ fn test_mode_visibility_and_snapshot_consumption() {
     app.update(Action::StateUpdated(Box::new(snapshot)));
 
     assert_eq!(app.state.ui.mode, "LIVE");
+    assert_eq!(app.state.trading_style, "swing");
+    assert_eq!(app.state.trading_method, "momentum");
+    assert_eq!(app.state.trading_instrument, "equity");
     assert_eq!(app.state.portfolio.net_liq, 1_250_400.0);
     assert_eq!(app.state.portfolio.positions.len(), 2);
     assert_eq!(app.state.portfolio.positions[0].symbol, "NVDA");

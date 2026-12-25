@@ -96,6 +96,27 @@ pub fn default_palette_items() -> Vec<PaletteItem> {
         },
         // Selectors & Orchestration
         PaletteItem {
+            label: "Select Trading Style".into(),
+            description: "Scalping, intraday, swing, positional or investment".into(),
+            shortcut: Some("/style".into()),
+            category: "Trading",
+            action: Action::UpdateInput("/style ".into()),
+        },
+        PaletteItem {
+            label: "Select Research Method".into(),
+            description: "Quant, momentum, fundamental or algorithmic".into(),
+            shortcut: Some("/method".into()),
+            category: "Trading",
+            action: Action::UpdateInput("/method ".into()),
+        },
+        PaletteItem {
+            label: "Select Instrument Class".into(),
+            description: "Equities, options or futures and capability requirements".into(),
+            shortcut: Some("/instrument".into()),
+            category: "Trading",
+            action: Action::UpdateInput("/instrument ".into()),
+        },
+        PaletteItem {
             label: "Select AI Model".into(),
             description: "Switch active quant model & inference gateway".into(),
             shortcut: Some("Ctrl+M".into()),

@@ -137,7 +137,9 @@ def run(workdir: Path, cycles: int = 50, flap_every: int = 10,
     ended_utc = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     ok = (errors == 0 and mismatches == 0 and mirror_diffs == 0
           and broker_submits == 0 and fills == orders and orders == cycles)
-    soak_complete = ok and wall_s >= SOAK_REQUIRED_S
+    # A slow synthetic harness is still synthetic: elapsed time alone can
+    # never satisfy the continuous live-data requirement.
+    soak_complete = False
     status = "SOAK_COMPLETE" if soak_complete else "INCOMPLETE"
     artifact = {
         "soak": "bounded-shadow",

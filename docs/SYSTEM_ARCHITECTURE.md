@@ -18,3 +18,5 @@ Each context owns one package; tui→controllers→domain, never reverse.
 Events: storage/event_store (append/replay). Audit: SHA-256 chain.
 Modes: LIVE|PAPER|SIMULATION|RESEARCH|DEMO (+SHADOW as PAPER-family alias pending true split).
 LIVE = ERR_LIVE_PROHIBITED until R10.
+
+Visual Diagrams (UML Class, Sequence, State, Activity, ER, Deployment): see [ARCHITECTURE_DIAGRAMS.md](ARCHITECTURE_DIAGRAMS.md).

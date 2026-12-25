@@ -19,7 +19,9 @@ def test_shadow_mirror_diff_and_soak():
     d = r.mirror_diff("C1")
     assert d["total"] == 2 and d["mismatches"] == 1
     s = r.soak_artifact("C1", days=14)
-    assert s["verdict"] == "SOAK_COMPLETE" and s["soak_complete"]
+    assert s["verdict"] == "SOAK_INCOMPLETE" and not s["soak_complete"]
+    assert s["days_requested"] == 14 and not s["live_data"]
+    assert not r.soak_artifact("C1", days=10000)["soak_complete"]
     assert r.soak_artifact("C1", days=3)["verdict"] == "SOAK_INCOMPLETE"
 
 

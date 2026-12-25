@@ -200,7 +200,7 @@ class OrderGateway:
         placeholders = ",".join("?" for _ in _NONTERMINAL_RECOVERABLE_STATUSES)
         with self._connect_store() as conn:
             rows = conn.execute(
-                f"SELECT * FROM oms_gateway_intents WHERE status IN ({placeholders})",
+                f"SELECT * FROM oms_gateway_intents WHERE status IN ({placeholders})",  # nosec B608 -- only '?' placeholders interpolated; all values bound
                 _NONTERMINAL_RECOVERABLE_STATUSES,
             ).fetchall()
         for row in rows:
@@ -269,7 +269,7 @@ class OrderGateway:
                 if current_position is not None and max_intraday_position is not None:
                     placeholders = ",".join("?" for _ in _NONTERMINAL_RECOVERABLE_STATUSES)
                     inst_rows = conn.execute(
-                        f"SELECT side, quantity, intent_json FROM oms_gateway_intents "
+                        f"SELECT side, quantity, intent_json FROM oms_gateway_intents "  # nosec B608 -- only '?' placeholders interpolated; all values bound
                         f"WHERE instrument_id = ? AND idempotency_key != ? AND status IN ({placeholders})",
                         (str(order.instrument_id), order.idempotency_key, *_NONTERMINAL_RECOVERABLE_STATUSES),
                     ).fetchall()

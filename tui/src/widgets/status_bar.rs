@@ -75,6 +75,14 @@ pub fn render_status_bar(frame: &mut Frame, area: Rect, state: &ApplicationState
     };
 
     let spans = vec![
+        Span::styled(
+            if state.trading_style.is_empty() {
+                "PROFILE: UNAVAILABLE | ".to_string()
+            } else {
+                format!("{} / {} / {} | ", state.trading_style, state.trading_method, state.trading_instrument)
+            },
+            ThemeStyles::secondary_text(),
+        ),
         Span::styled("NET LIQ: ", ThemeStyles::muted_text()),
         Span::styled(net_liq_str, net_liq_style),
         Span::raw("  "),

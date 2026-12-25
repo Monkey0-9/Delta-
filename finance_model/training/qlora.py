@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from finance_model.model_source import model_revision
 
 import torch
 from datasets import Dataset
@@ -34,6 +35,7 @@ class TrainingConfig:
     max_steps: int = -1
     local_files_only: bool = False
     early_stopping_patience: int = 3
+    revision: str | None = None
 
 
 def validate_training_splits(dataset, eval_dataset=None, test_dataset=None) -> None:
@@ -174,6 +176,7 @@ def _load_model(
     config: TrainingConfig,
 ) -> tuple[Any, bool]:
 
+    revision = model_revision(config.model_name, config.revision, local_files_only=config.local_files_only)
     quantization_config = build_quantization_config() if config.use_qlora else None
 
     kwargs: dict[str, Any] = {
@@ -201,8 +204,9 @@ def _load_model(
         kwargs["torch_dtype"] = torch.float32
         actual_qlora = False
 
-    model = AutoModelForCausalLM.from_pretrained(
+    model = AutoModelForCausalLM.from_pretrained(  # nosec B615 -- validated immutable revision or local/offline source
         config.model_name,
+        revision=revision,
         **kwargs,
     )
 
@@ -226,6 +230,7 @@ def train_sft(
     max_steps: int = -1,
     local_files_only: bool = False,
     early_stopping_patience: int = 3,
+    revision: str | None = None,
 ) -> dict[str, Any]:
 
     if len(dataset) == 0:
@@ -247,6 +252,7 @@ def train_sft(
         max_steps=max_steps,
         local_files_only=local_files_only,
         early_stopping_patience=early_stopping_patience,
+        revision=revision,
     )
     import math
     for name, value, minimum in (("per_device_train_batch_size", per_device_train_batch_size, 1),
@@ -263,6 +269,7 @@ def train_sft(
             or max_seq_length < 2 or (max_steps != -1 and max_steps < 1)):
         raise ValueError("Invalid training configuration")
     validate_training_splits(dataset, eval_dataset, test_dataset)
+    pinned_revision = model_revision(model_name, revision, local_files_only=local_files_only)
     # Set the seed before initializing adapters, not just inside Trainer.
     set_seed(config.seed)
     if any(Path(output_dir).glob("adapter_*")):
@@ -273,8 +280,9 @@ def train_sft(
         exist_ok=True,
     )
 
-    tokenizer = AutoTokenizer.from_pretrained(
+    tokenizer = AutoTokenizer.from_pretrained(  # nosec B615 -- source validated before output creation
         config.model_name,
+        revision=pinned_revision,
         trust_remote_code=bool(config.allow_remote_code),
         local_files_only=config.local_files_only,
     )

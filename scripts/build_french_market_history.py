@@ -11,7 +11,7 @@ import hashlib
 import io
 import json
 import math
-import urllib.request
+from core.net import urlopen_checked
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -48,7 +48,7 @@ def parse_market_returns(text: str) -> list[tuple[str, float]]:
 
 
 def build(output: Path) -> dict:
-    with urllib.request.urlopen(URL, timeout=60) as response:
+    with urlopen_checked(URL, timeout=60) as response:
         payload = response.read(10_000_001)
     if len(payload) > 10_000_000:
         raise ValueError("Archive exceeds resource limit")

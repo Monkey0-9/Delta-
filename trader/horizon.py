@@ -20,6 +20,12 @@ class HorizonSelection:
 
 
 _MAP: tuple[tuple[str, HorizonSelection], ...] = (
+    ("scalp", HorizonSelection("today", DecisionHorizon.INTRADAY, ("short_horizon", "liquidity", "execution"), True)),
+    ("day trading", HorizonSelection("today", DecisionHorizon.INTRADAY, ("short_horizon", "regime", "liquidity", "execution"), True)),
+    ("swing", HorizonSelection("week", DecisionHorizon.SHORT_TERM, ("momentum", "trend", "mean_reversion", "events", "regime"), True)),
+    ("positional", HorizonSelection("month", DecisionHorizon.MEDIUM_TERM, ("macro_regime", "earnings", "factors", "rates_credit"), True)),
+    ("investment", HorizonSelection("year", DecisionHorizon.LONG_TERM, ("fundamentals", "valuation", "factor_exposure", "scenarios"), True)),
+    ("investing", HorizonSelection("year", DecisionHorizon.LONG_TERM, ("fundamentals", "valuation", "factor_exposure", "scenarios"), True)),
     ("intraday", HorizonSelection("today", DecisionHorizon.INTRADAY, ("short_horizon", "regime", "liquidity", "execution"), True)),
     ("today", HorizonSelection("today", DecisionHorizon.INTRADAY, ("short_horizon", "regime", "liquidity", "execution"), True)),
     ("1-5 days", HorizonSelection("week", DecisionHorizon.SHORT_TERM, ("momentum", "trend", "mean_reversion", "events", "regime"), True)),

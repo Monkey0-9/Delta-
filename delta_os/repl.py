@@ -27,6 +27,10 @@ from delta_os.data_router import DataRouter
 from delta_os.llm_gateway import ModelGateway
 from delta_os.safety import OrderTicket, SafetyError, SafetyState, atomic_write_json, read_session_dict
 from delta_os.vault import Vault, default_path
+from delta_os.trading_styles import (
+    INSTRUMENTS, METHODS, STYLES, capability_report, get_instrument, get_method, get_style,
+    require_daily_compatible,
+)
 
 OS_VERSION = "delta-os-v1"
 
@@ -56,6 +60,17 @@ def _load_session(term) -> None:
             return
         if isinstance(d.get("watchlist"), list):
             term.watchlist = [s.upper() for s in d["watchlist"][:50]]
+        if isinstance(d.get("trading_style"), str):
+            try:
+                term.trading_style = get_style(d["trading_style"]).key
+            except ValueError:
+                warnings.warn("Invalid saved trading style; using the default.", UserWarning)
+        for key, validate in (("trading_method", get_method), ("trading_instrument", get_instrument)):
+            if isinstance(d.get(key), str):
+                try:
+                    setattr(term, key, validate(d[key]))
+                except ValueError:
+                    warnings.warn(f"Invalid saved {key}; using the default.", UserWarning)
         for k in ("theme", "workspace", "model_name", "broker_name",
                   "effort", "thinking"):
             if isinstance(d.get(k), str) and d[k]:
@@ -111,6 +126,9 @@ def _save_session(term) -> None:
                     "effort": getattr(term, "effort", "AUTO"),
                     "thinking": getattr(term, "thinking", "SUMMARY"),
                     "broker_name": term.broker_name,
+                    "trading_style": getattr(term, "trading_style", "swing"),
+                    "trading_method": getattr(term, "trading_method", "quant"),
+                    "trading_instrument": getattr(term, "trading_instrument", "equity"),
                     "safety_mode": safety_mode})
         atomic_write_json(p, cur)
     except Exception as exc:
@@ -120,6 +138,12 @@ def _save_session(term) -> None:
                       UserWarning, stacklevel=2)
 
 HELP = {
+    "capabilities": "- implementation status, active selection and remaining requirements",
+    "method": "[quant|momentum|fundamental|algorithmic] - select research method",
+    "instrument": "[equity|options|futures] - select asset class and inspect readiness",
+    "train": "SYMBOL [dataset.jsonl] - bounded daily research training with held-out evaluation",
+    "style": "[list|scalping|intraday|swing|positional|investment] - select trading horizon",
+    "research": "[symbol] [overview|quant|backtest|fundamental|algo|train] - use active trading style",
     "chart": "[symbol] [--days N] [--no-depth] — high-res in-terminal candlestick & depth chart",
     "catalyst": "[symbol] — real-time OSINT & SEC filing news catalyst dossier",
     "osint": "[symbol] [section] — institutional OSINT dossier (filings, news, macro, social, info)",
@@ -129,7 +153,7 @@ HELP = {
     "risk": "[sym|p] [asset_type|b] — Greeks (Delta/Gamma/Vega/Theta) or VaR99 & Kelly",
     "sentinel": "[start|stop|status] — 24/7 AI portfolio watcher & automated loss kill-switch",
     "alerts": "[test telegram|whatsapp] — alert channels (vault creds, default OFF)",
-    "algo": "[statarb|vwap|momentum] — generate top 0.001% quant algo-trading code",
+    "algo": "[statarb|vwap|momentum] — research template; defaults to active style",
     "ask": "[query] — local quant FM finance Q&A & conversational partner",
     "key": "[provider] [token] — configure frontier model API key (Anthropic/OpenAI/Astro)",
     "crash": "— portfolio crash warning & regime hedge indicator",
@@ -182,6 +206,9 @@ class Terminal:
     effort: str = "AUTO"  # LOW|MEDIUM|HIGH|XHIGH|AUTO — applied to gateway budgets
     thinking: str = "SUMMARY"  # OFF|SUMMARY|ACTIVITY — evidence verbosity
     workspace: str = "EQUITIES-ALPHA"
+    trading_style: str = "swing"
+    trading_method: str = "quant"
+    trading_instrument: str = "equity"
     theme: str = "monokai"
     regime_chip: str = "n/a"
     netliq_chip: str = "n/a"
@@ -206,6 +233,8 @@ class Terminal:
             pass
         return (f"DELTA OS v2.0 | WORKSPACE: [{self.workspace}] | MODE: [{self.safety.mode}] "
                 f"| BROKER: [{self.broker_name}] | MODEL: [{self.model_name}] "
+                f"| STYLE: [{self.trading_style}] "
+                f"| METHOD: [{self.trading_method}] | ASSET: [{self.trading_instrument}] "
                 f"| KILLSWITCH: [{ks}]" + chips)
 
     def _day_pnl(self) -> str:
@@ -251,6 +280,10 @@ class Terminal:
         parts = rest.split()
         cmd, args = parts[0].lower(), parts[1:]
         table = {
+            "style": self._c_style, "styles": self._c_style,
+            "research": self._c_research,
+            "method": self._c_method, "instrument": self._c_instrument, "train": self._c_train,
+            "capabilities": self._c_capabilities,
             "model": self._c_model, "models": self._c_model, "mcp": self._c_mcp, "mcps": self._c_mcp,
             "tools": self._c_tools, "effort": self._c_effort, "thinking": self._c_thinking,
             "desk": self._c_desk, "plan": self._c_plan, "sessions": self._c_sessions,
@@ -287,6 +320,132 @@ class Terminal:
         return table[cmd](args)
 
     # -- commands --
+    def _c_capabilities(self, args: list) -> str:
+        if args:
+            return "usage: /capabilities"
+        report = capability_report(self.trading_style, self.trading_method, self.trading_instrument)
+        lines = ["DELTA completion: INCOMPLETE", self.status_bar(),
+                 f"Daily research: {report['daily_research']}",
+                 f"Training: {report['training']}",
+                 f"Order path: {report['order_path']}",
+                 "Selection does not authorize orders. HALTED/authentication/risk checks remain mandatory."]
+        lines += [f"Active training blocker: {b}" for b in report["training_blockers"]]
+        lines += ["Remaining: " + gap for gap in report["remaining_requirements"]]
+        lines.append(report["performance_certification"])
+        return "\n".join(lines)
+
+    def _c_method(self, args: list) -> str:
+        if len(args) > 1:
+            return "usage: /method [quant|momentum|fundamental|algorithmic]"
+        if args and args[0] not in ("list", "status"):
+            try:
+                self.trading_method = get_method(args[0])
+            except ValueError as exc:
+                return f"usage: /method: {exc}"
+        return (f"Method: {self.trading_method} [RESEARCH PREFERENCE]\n"
+                + "\n".join(f"{k}: {v}" for k, v in METHODS.items())
+                + "\nUse /research SYMBOL. Algorithmic selection does not enable AUTO or deploy a model.")
+
+    def _c_instrument(self, args: list) -> str:
+        if len(args) > 1:
+            return "usage: /instrument [equity|options|futures]"
+        if args and args[0] not in ("list", "status"):
+            try:
+                self.trading_instrument = get_instrument(args[0])
+            except ValueError as exc:
+                return f"usage: /instrument: {exc}"
+        return (f"Instrument: {self.trading_instrument} [SESSION PREFERENCE]\n"
+                + "\n".join(f"{k}: {v}" for k, v in INSTRUMENTS.items()))
+
+    def _require_equity(self) -> None:
+        if self.trading_instrument != "equity":
+            raise SafetyError(INSTRUMENTS[self.trading_instrument])
+
+    def _c_train(self, args: list) -> str:
+        if not args:
+            return "usage: /train SYMBOL [dataset.jsonl]"
+        self._require_equity()
+        if self.trading_method == "fundamental":
+            return "UNAVAILABLE: fundamental model training requires historical PIT financial statements; price-only training is not fundamental research."
+        from pathlib import Path
+        from uuid import uuid4
+        from core.paths import delta_path
+        from research.style_training import train_dataset
+
+        path = Path(" ".join(args[1:]).strip('"')) if len(args) > 1 else Path("artifacts/datasets/yahoo_century_request.jsonl")
+        if not path.is_file():
+            return "UNAVAILABLE: local market dataset missing; /train SYMBOL <dataset.jsonl>"
+        try:
+            report = train_dataset(path, args[0], self.trading_style)
+        except ValueError as exc:
+            return f"UNAVAILABLE: training refused: {exc}"
+        output = delta_path("research", "style_training", f"run-{uuid4().hex}.json")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write_json(output, report)
+        result = report["test"]
+        interval = result["accuracy_interval_95_iid_approx"]
+        return (f"{report['instrument']} {report['style']} [RESEARCH ONLY; execution ineligible]\n"
+                f"Model: {report['selected_model']} | Test samples: {result['samples']}\n"
+                f"Direction accuracy: {result['direction_accuracy']:.2%}; approximate 95% interval {interval[0]:.2%}..{interval[1]:.2%}\n"
+                f"Net return proxy: {result['net_return_proxy']:.2%} | Drawdown proxy: {result['max_drawdown_proxy']:.2%}\n"
+                f"Beats train-mean baseline MSE: {report['beats_baseline_mse']} | PIT verified: {report['point_in_time_verified']}\n"
+                f"Fit/evaluation: {report['timing']['fit_and_evaluate_ms']:.1f} ms\n"
+                f"Evidence and fitted parameters: {output}\n"
+                + "\n".join(report["limitations"]))
+
+    def _c_style(self, args: list) -> str:
+        if len(args) > 1:
+            return "usage: /style [list|scalping|intraday|swing|positional|investment]"
+        if args and args[0].lower() not in ("list", "status"):
+            try:
+                profile = get_style(args[0])
+            except ValueError as exc:
+                return f"usage: /style <name>: {exc}"
+            self.trading_style = profile.key
+        profile = get_style(self.trading_style)
+        rows = [f"Trading style: {profile.key} [SESSION PREFERENCE]",
+                "\n".join(f"{'*' if p.key == profile.key else ' '} {p.key}: {p.holding_period}"
+                          for p in STYLES.values()),
+                f"Research focus: {profile.research_focus}",
+                f"Method: {self.trading_method} | Instrument: {self.trading_instrument} (use /method and /instrument)",
+                f"/research SYMBOL | /quant SYMBOL | /backtest SYMBOL | /algo {profile.algo}",
+                "Order entry: /trade SYMBOL buy|sell QTY (preview), add --yes to submit.",
+                "Style selection does not arm automation, schedule exits or change risk limits."]
+        if profile.requires_intraday:
+            rows.append("UNAVAILABLE: intraday execution/validation requires an intraday feed; current router uses daily bars.")
+        if profile.key == "investment":
+            rows.append("Algo default is a momentum research template, not a fundamental investment strategy.")
+        return "\n".join(rows)
+
+    def _c_research(self, args: list) -> str:
+        if not 1 <= len(args) <= 2:
+            return "usage: /research SYMBOL [overview|quant|backtest|fundamental|algo|train]"
+        self._require_equity()
+        symbol = args[0].upper()
+        action = args[1].lower() if len(args) == 2 else "overview"
+        profile = get_style(self.trading_style)
+        handlers = {"quant": self._c_quant, "backtest": self._c_backtest,
+                    "fundamental": self._c_fundamental, "train": self._c_train}
+        if action in handlers:
+            return handlers[action]([symbol])
+        if action == "algo":
+            return self._c_algo([])
+        if action != "overview":
+            return "usage: /research SYMBOL [overview|quant|backtest|fundamental|algo|train]"
+        sections = [f"{symbol} / {profile.key} / {self.trading_method} [RESEARCH ONLY]",
+                    f"Focus: {profile.research_focus}"]
+        steps = ["fundamental"] if self.trading_method == "fundamental" else ["quant"]
+        if profile.key in ("positional", "investment") and "fundamental" not in steps:
+            steps.append("fundamental")
+        for step in steps:
+            try:
+                sections.append(handlers[step]([symbol]))
+            except Exception as exc:
+                sections.append(f"UNAVAILABLE: {step}: {exc}")
+        sections.append(f"Next: /research {symbol} backtest | /research {symbol} algo | /train {symbol}\n"
+                        "Research does not submit orders or register/promote a strategy.")
+        return "\n\n".join(sections)
+
     def _c_help(self, args: list) -> str:
         if args and args[0] in HELP:
             return f"/{args[0]} {HELP[args[0]]}"
@@ -671,7 +830,13 @@ class Terminal:
             return "usage: /quant [ticker]"
         from delta_os import quantkit as Q
 
-        qf = self.data.quote(args[0])
+        self._require_equity()
+        profile = get_style(self.trading_style)
+        try:
+            require_daily_compatible(profile)
+        except ValueError as exc:
+            return f"UNAVAILABLE: {exc}"
+        qf = self.data.quote(args[0], days=profile.history_days)
         badge = f" {qf.provenance.badge}" if qf.provenance.badge else ""
         last = qf.frame["close"].iloc[-1]
         bands = Q.vwap_bands(qf.frame).iloc[-1]
@@ -684,7 +849,7 @@ class Terminal:
         adv = float(qf.frame["volume"].tail(30).mean() or 1)
         imp = Q.market_impact_bps(1000.0, float(last), adv,
                                   float(Q.atr(qf.frame).iloc[-1] or 0.0))
-        return (f"{args[0].upper()} ${last:,.2f}{badge} [{qf.provenance.tier}]\n"
+        return (f"{args[0].upper()} ${last:,.2f}{badge} [{qf.provenance.tier}] [{profile.key}; daily bars]\n"
                 f"VWAP {bands['vwap']:,.2f} loc {loc:+.1f}σ ±1σ [{bands['lower1']:,.2f}, {bands['upper1']:,.2f}]\n"
                 f"POC {poc['poc']:,.2f} VA [{poc['val']:,.2f}, {poc['vah']:,.2f}] ({poc['coverage']:.0%})\n"
                 f"ATR {Q.atr(qf.frame).iloc[-1]:,.2f} | VaR95 hist {vc['hist_var']:.2%} "
@@ -784,20 +949,33 @@ class Terminal:
         if not args:
             return "usage: /backtest [ticker] [days=252]"
         sym = args[0].upper()
-        days = int(args[1]) if len(args) > 1 else 252
+        self._require_equity()
+        if self.trading_method == "fundamental":
+            return "UNAVAILABLE: fundamental backtests require PIT financial statements; the price-feature benchmark cannot validate them."
+        profile = get_style(self.trading_style)
+        try:
+            require_daily_compatible(profile)
+        except ValueError as exc:
+            return f"UNAVAILABLE: {exc}"
+        days = int(args[1]) if len(args) > 1 else profile.history_days
+        if days < 90 or days > 10000 or len(args) > 2:
+            return "usage: /backtest SYMBOL [days: 90..10000]"
         qf = self.data.quote(sym, days=days)
         badge = f" {qf.provenance.badge}" if qf.provenance.badge else ""
-        if qf.provenance.tier == "TIER3-SYNTH":
-            return (f"backtest refused on [SYNTHETIC SIMULATION ONLY] data: "
-                    f"results would be fiction. Use fresh data.")
+        if qf.provenance.tier not in ("TIER1", "TIER2"):
+            return (f"UNAVAILABLE: backtest refused on {qf.provenance.tier}{badge} data. "
+                    "Use fresh market data; stale or synthetic observations are not research evidence.")
         from research.real_loop import features as F
         from research.real_loop import walkforward as W
 
-        feat = F.compute_features(qf.frame, sym, "delta-os")
-        out = W.walk_forward(qf.frame["close"], feat, n_folds=3)
+        feat = F.compute_features(qf.frame, sym, F.feature_hash(qf.frame))
+        out = W.walk_forward(qf.frame["close"], feat, n_folds=3,
+                             fwd_days=profile.forward_days)
         folds = " | ".join(f"net {f['net']:+.4f} sh {f['sharpe']:+.2f}" for f in out["folds"])
-        return (f"{sym} walk-forward{badge}: OOS net {out['oos_total_net']:+.4f} "
-                f"gate={out['gate']['pass']}\nfolds: {folds}")
+        return (f"{sym} walk-forward{badge} [{profile.key}; daily bars; {profile.forward_days}-bar horizon; feature-blend benchmark]: OOS net proxy sum {out['oos_total_net']:+.4f} "
+                f"gate={out['gate']['pass']}\nfolds: {folds}\n"
+                "RESEARCH ONLY: nonoverlapping completed holding periods, round-trip costs; "
+                "not compounded portfolio performance or execution authorization.")
 
     def _c_theme(self, args: list) -> str:
         from delta_os.themes import THEMES
@@ -877,6 +1055,7 @@ class Terminal:
         return out["card"]
 
     def _c_risk(self, args: list) -> str:
+        self._require_equity()
         # If first arg is a ticker symbol, run comprehensive multi-asset risk
         if args and any(c.isalpha() for c in args[0]) and args[0].upper() not in ("HELP",):
             sym = args[0].upper()
@@ -1094,13 +1273,20 @@ class Terminal:
         return "usage: /alerts [test telegram|whatsapp]"
 
     def _c_algo(self, args: list) -> str:
-        strat = args[0] if args else "statarb"
+        self._require_equity()
+        if self.trading_method == "fundamental" and not args:
+            return "UNAVAILABLE: no fundamental algo template with PIT financial statements is configured."
+        profile = get_style(self.trading_style)
+        strat = args[0].lower() if args else ("momentum" if self.trading_method == "momentum" else profile.algo)
+        if len(args) > 1 or strat not in ("statarb", "vwap", "momentum"):
+            return "usage: /algo [statarb|vwap|momentum]"
         code = self.brain.generate_algo_code(strategy_type=strat)
         return (
-            f"=== TOP 0.001% QUANTITATIVE TRADING ALGORITHM ({strat.upper()}) ===\n"
+            f"=== ALGO RESEARCH TEMPLATE ({strat.upper()}; style={profile.key}) ===\n"
             f"[SANDBOX/RESEARCH PROVENANCE — Requires Walk-Forward & Out-Of-Sample Validation Before Promotion]\n\n"
             f"{code}\n\n"
-            f"Note: Generated algorithms cannot self-promote to execution. Run /research to backtest and register."
+            f"Note: Templates cannot self-promote to execution. /research SYMBOL backtest runs a separate feature-blend benchmark, not this code.\n"
+            f"Style focus: {profile.research_focus}. Template validation and strategy registration remain required."
         )
 
     def _c_ask(self, args: list) -> str:
@@ -1471,6 +1657,11 @@ class Terminal:
             raise SafetyError("Trade refused: HALTED mode / Kill switch active. Execution strictly prohibited.")
         if self.safety.mode == "DEGRADED":
             raise SafetyError("Trade refused: DEGRADED mode. Orders blocked due to unverified or missing market equity.")
+        self._require_equity()
+        try:
+            require_daily_compatible(get_style(self.trading_style))
+        except ValueError as exc:
+            raise SafetyError(str(exc)) from exc
 
         # Force override authentication check (default-deny unverified operators)
         # Validate privileged --force authorization BEFORE any market-data I/O.
@@ -1677,6 +1868,7 @@ class Terminal:
             raise SafetyError(f"firewall {getattr(fw_decision, 'verdict', '?')}: "
                               f"{getattr(fw_decision, 'reasons', fw_decision)}")
         card = (t.render(t.notional() / max(eq, 1e-9))
+                + f"\nTrading style: {self.trading_style} [SESSION PREFERENCE; exits are not scheduled]"
                 + f"\nGate: {card_note} | Firewall: APPROVE"
                 + f"\nCapital at Risk: {t.notional()/max(eq,1e-9):.2%} | "
                 + f"Slippage Est: <${slip * qty:,.2f} | Impact Est: {impact_bps:.1f}bps "

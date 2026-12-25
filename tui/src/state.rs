@@ -510,6 +510,9 @@ pub struct ApplicationState {
     pub logs: LogsState,
     pub ui: UIState,
     pub workspace: String,
+    pub trading_style: String,
+    pub trading_method: String,
+    pub trading_instrument: String,
 }
 
 impl ApplicationState {
@@ -526,6 +529,9 @@ impl ApplicationState {
         self.ui.clock_utc = snapshot.clock_utc;
         self.market.market_status = snapshot.market_status;
         self.workspace = snapshot.workspace;
+        self.trading_style = snapshot.trading_style;
+        self.trading_method = snapshot.trading_method;
+        self.trading_instrument = snapshot.trading_instrument;
 
         // Portfolio
         self.portfolio.net_liq = snapshot.portfolio.net_liq;

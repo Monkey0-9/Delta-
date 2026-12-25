@@ -5,6 +5,7 @@ from typing import Any
 
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
+from finance_model.model_source import model_revision
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,15 +28,21 @@ class TransformersFinanceModel:
         *,
         device_map: str = "auto",
         torch_dtype: torch.dtype | None = None,
+        revision: str | None = None,
+        local_files_only: bool = False,
     ) -> None:
         self.model_id = model_id
+        revision = model_revision(model_id, revision, local_files_only=local_files_only)
         dtype = torch_dtype or (
             torch.bfloat16 if torch.cuda.is_available() else torch.float32
         )
 
-        self.tokenizer = AutoTokenizer.from_pretrained(
+        self.tokenizer = AutoTokenizer.from_pretrained(  # nosec B615 -- immutable revision or local/offline validated above
             model_id,
             use_fast=True,
+            revision=revision,
+            local_files_only=local_files_only,
+            trust_remote_code=False,
         )
         if self.tokenizer.pad_token is None:
             self.tokenizer.pad_token = self.tokenizer.eos_token
@@ -45,8 +52,11 @@ class TransformersFinanceModel:
             "torch_dtype": dtype,
         }
 
-        self.model = AutoModelForCausalLM.from_pretrained(
+        self.model = AutoModelForCausalLM.from_pretrained(  # nosec B615 -- same validated source as tokenizer
             model_id,
+            revision=revision,
+            local_files_only=local_files_only,
+            trust_remote_code=False,
             **kwargs,
         )
         self.model.eval()

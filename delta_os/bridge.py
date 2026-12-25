@@ -198,6 +198,9 @@ class DeltaBridge:
             "market_status_asof": now.isoformat(),
             "clock_utc": now.strftime("%H:%M:%S UTC"),
             "workspace": self.term.workspace,
+            "trading_style": self.term.trading_style,
+            "trading_method": self.term.trading_method,
+            "trading_instrument": self.term.trading_instrument,
             "broker": {
                 "name": self.term.broker_name,
                 "connected": True if self.term.broker_name == "paper" else None,
@@ -307,7 +310,7 @@ class DeltaBridge:
         command = first[0].lstrip("/").lower() if first else ""
         if command in {
             "data", "quote", "india", "news", "macro", "fundamental",
-            "indicators", "stats",
+            "indicators", "stats", "quant", "backtest", "research", "train", "algo",
         } and "UNAVAILABLE" in upper:
             return "unavailable"
 

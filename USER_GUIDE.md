@@ -14,6 +14,100 @@ DELTA is an institutional-grade, multi-language quantitative trading operating s
 
 ---
 
+## Trading styles
+
+Use `/capabilities` for an honest implementation report and the active
+selection's blockers. The Rust status bar shows the style, method and instrument
+confirmed by the bridge; an older/missing snapshot displays UNAVAILABLE.
+
+Combine three independent selections:
+
+| Dimension | Command | Choices |
+|---|---|---|
+| Holding period | `/style` | scalping, intraday, swing, positional, investment |
+| Research method | `/method` | quant, momentum, fundamental, algorithmic |
+| Instrument class | `/instrument` | equity, options, futures |
+
+For example, `/style swing`, `/method momentum`, `/instrument equity` configures
+swing momentum research. `/method algorithmic` selects a research workflow; it
+does not deploy a strategy or arm autonomous execution. `/method fundamental`
+routes the overview to company data and refuses to substitute a price-only
+backtest or model for historical fundamental research.
+
+Options and futures can be selected for capability discovery. Their execution,
+quant/backtest/training paths remain blocked until contract-aware data, risk,
+margin and broker integration exist. Selecting derivatives cannot silently send
+an equity order. Switching back uses `/instrument equity`.
+
+Use `/style list` to see the available profiles, then `/style swing` (or
+`scalping`, `intraday`, `positional`, `investment`) to select one. The profile
+persists across terminal and bridge restarts. It is separate from MANUAL/AUTO
+execution mode and never unlocks a halted system or changes risk limits.
+
+```text
+/style investment
+/research AAPL
+/research AAPL fundamental
+/research AAPL quant
+/research AAPL backtest
+/research AAPL algo
+```
+
+Swing, positional and investment profiles request 365, 730 and 1825 calendar
+days of daily history respectively, with 5, 20 and 60 trading-bar forward
+horizons for the existing walk-forward feature benchmark. `/backtest SYMBOL DAYS`
+overrides the requested history. Actual history depends on feed availability.
+Backtests require fresh market provenance and use nonoverlapping holding
+periods whose exits fall within each test fold. Every active period pays entry
+and exit costs. The displayed OOS net is a sum of return proxies, not compounded
+portfolio performance; passing its research gate never authorizes execution.
+Feature caches are keyed by the actual history so refreshed observations and
+changed history lengths cannot silently reuse an earlier dataset's features.
+Investment research includes fundamentals; its default momentum algo is only
+a research template, not a complete investment strategy.
+
+Scalping and intraday profiles are selectable for research planning and algo
+templates. Their quant reports, backtests and order submission currently report
+UNAVAILABLE/blocked because the terminal router supplies daily bars only. They
+require an intraday feed, session-aware validation and execution support before
+activation. Selecting a profile does not implement timed exits or rebalancing.
+
+`/algo` generates a template; `/research SYMBOL backtest` evaluates the existing
+feature-blend benchmark, **not** that generated code. Neither command registers,
+promotes or executes a strategy. Eligible `/trade` orders continue through the
+existing confirmation, authorization, freshness, risk and idempotency gates.
+
+### Bounded research training
+
+`/train NYSE:SPY` uses the local `artifacts/datasets/yahoo_century_request.jsonl`
+dataset, if present. An explicit path may follow the symbol (quote paths with
+spaces). The matching `.manifest.json` and dataset hash must agree. Unknown,
+ambiguous, quarantined, synthetic or split-affected series are refused.
+
+Two standardized ridge models predict price returns at the selected horizon.
+Selection uses validation MSE; preprocessing fits training data only. Training,
+validation and test partitions are chronological, with horizon purging and a
+one-bar embargo. Test labels do not overlap. Saved JSON evidence includes model
+parameters, dataset hash, split boundaries, accuracy with an approximate
+interval, a train-mean baseline, long/cash return and drawdown proxies after an
+assumed 10 basis points per side, and measured fit/inference timing.
+
+```powershell
+python -m scripts.train_trading_styles --dataset artifacts/datasets/yahoo_century_request.jsonl --symbol NYSE:SPY --styles swing positional investment
+```
+
+The CLI writes unique runs under `artifacts/style_training`; the terminal writes
+under `$DELTA_HOME/research/style_training` (or `~/.delta`). This is a bounded
+daily price-return experiment, not training every strategy or the finance LLM.
+Fundamental training needs historical PIT statements; short-horizon and
+derivative training need their own data and contract-aware evaluation.
+
+No result automatically promotes a model. Repeatedly inspecting a test period
+makes it development data, so future certification needs an untouched holdout,
+walk-forward/regime validation, cost and capacity stress, and paper/shadow
+evidence. Modeled availability timestamps are explicitly not PIT certification.
+No command promises 99–100% accuracy or an institutional ranking.
+
 ## Table of Contents
 
 1. [Architecture Overview](#1-architecture-overview)
