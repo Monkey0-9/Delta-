@@ -1,4 +1,4 @@
-"""Regime forecaster combining HMM, Markov-switching, and Bayesian states."""
+"""Causal HMM regime forecaster; alternatives require separate validation."""
 
 from __future__ import annotations
 
@@ -7,8 +7,6 @@ from typing import Optional
 import numpy as np
 
 from .hmm_enhanced import EnhancedHMM, EnhancedHMMParameters
-from .markov_switching import MarkovSwitching, MarkovSwitchingParameters
-from .bayesian_state import BayesianStateEstimator, BayesianStateParameters
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,12 +19,7 @@ class RegimeForecasterParameters:
 
 
 class RegimeForecaster:
-    """Ensemble regime forecaster.
-
-    Fits an EnhancedHMM (primary) and a MarkovSwitching model
-    (secondary), then blends their distributions with a Bayesian
-    posterior tracker.
-    """
+    """HMM regime forecaster using filtered (not smoothed) states."""
 
     def __init__(self, params: Optional[RegimeForecasterParameters] = None) -> None:
         self._params = params or RegimeForecasterParameters()
@@ -35,33 +28,23 @@ class RegimeForecaster:
             smoothing=self._params.smoothing,
             random_state=self._params.random_state,
         ))
-        self._ms = MarkovSwitching(MarkovSwitchingParameters(
-            n_regimes=self._params.n_states,
-            n_lags=self._params.n_lags,
-            smoothing=self._params.smoothing,
-            random_state=self._params.random_state,
-        ))
-        self._bayes = BayesianStateEstimator(BayesianStateParameters(
-            n_states=self._params.n_states,
-        ))
         self._fitted = False
 
     def fit(self, X: np.ndarray) -> "RegimeForecaster":
-        """Fit underlying models and seed Bayesian tracker."""
+        """Fit model on the supplied training history only."""
         X = np.asarray(X, dtype=float)
-        self._hmm.fit(X)
-        flat = X.ravel() if X.ndim > 1 else X
-        try:
-            self._ms.fit(flat)
-        except Exception:
-            pass  # HMM alone suffices if MS fails on short series
-        proba = self._hmm.predict_proba(X)
-        self._bayes.update(proba=proba.mean(axis=0), weight=float(len(proba)))
+        self._fitted = False
+        self._hmm = EnhancedHMM(EnhancedHMMParameters(
+            n_states=self._params.n_states,
+            n_features=X.shape[1] if X.ndim == 2 else 1,
+            smoothing=self._params.smoothing,
+            random_state=self._params.random_state,
+        )).fit(X)
         self._fitted = True
         return self
 
     def probability(self, X: np.ndarray) -> np.ndarray:
-        """Current blended regime probabilities, shape (T, K)."""
+        """Causal filtered regime probabilities, shape (T, K)."""
         if not self._fitted:
             raise RuntimeError("RegimeForecaster must be fitted first.")
         return self._hmm.predict_proba(np.asarray(X, dtype=float))
