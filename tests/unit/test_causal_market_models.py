@@ -3,6 +3,7 @@ import unittest
 import numpy as np
 
 from finance_model.evaluation.market_model_harness import evaluate_market_models
+from learning.adaptation.online_ensemble import OnlineForecastEnsemble
 from quant.regime.hmm_enhanced import EnhancedHMM, EnhancedHMMParameters
 from quant.regime.jump_model import StatisticalJumpModel
 from quant.regime.regime_forecaster import RegimeForecaster
@@ -46,6 +47,28 @@ class CausalMarketModelTests(unittest.TestCase):
             StatisticalJumpModel(penalty=-1)
         with self.assertRaises(ValueError):
             StatisticalJumpModel().fit([1, 1, 1, 1])
+
+    def test_online_ensemble_updates_only_after_outcome(self):
+        ensemble = OnlineForecastEnsemble(["good", "bad"], loss_scale=1)
+        self.assertEqual(ensemble.forecast(1, {"good": 1, "bad": -1}), 0)
+        with self.assertRaises(ValueError):
+            ensemble.observe(1, 1, available_index=0)
+        with self.assertRaises(ValueError):
+            ensemble.forecast(2, {"good": 1, "bad": -1})
+        self.assertEqual(ensemble.weights["good"], .5)
+        ensemble.observe(1, 1, available_index=1)
+        self.assertGreater(ensemble.weights["good"], .5)
+        self.assertGreater(ensemble.forecast(2, {"good": 1, "bad": -1}), 0)
+
+    def test_online_ensemble_prefix_invariance(self):
+        def replay(outcomes):
+            ensemble = OnlineForecastEnsemble(["a", "b"], loss_scale=1)
+            predictions = []
+            for i, actual in enumerate(outcomes):
+                predictions.append(ensemble.forecast(i, {"a": 1, "b": -1}))
+                ensemble.observe(i, actual, available_index=i)
+            return predictions
+        self.assertEqual(replay([1, -1, 1]), replay([1, -1, 1, -100])[:3])
 
     def test_future_test_mutation_does_not_change_selection(self):
         prices = 100 * np.exp(np.cumsum(self.x / 200))

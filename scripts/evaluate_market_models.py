@@ -25,7 +25,8 @@ def run(dataset: Path, output: Path, **config):
     sources = ("finance_model/evaluation/market_model_harness.py",
                "finance_model/evaluation/neural_walk_forward.py",
                "quant/regime/hmm_enhanced.py", "quant/regime/jump_model.py",
-               "quant/forecasting/deep.py", "scripts/evaluate_market_models.py")
+               "quant/forecasting/deep.py", "learning/adaptation/online_ensemble.py",
+               "scripts/evaluate_market_models.py")
     report = {"dataset_sha256": digest,
               "source_hashes": {name: hashlib.sha256((root / name).read_bytes()).hexdigest()
                                 for name in sources}, "manifest_sha256": hashlib.sha256(manifest_bytes).hexdigest(),

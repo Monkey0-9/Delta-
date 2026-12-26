@@ -19,6 +19,11 @@ canonical order path remains unchanged. No benchmark establishes universal
 - Each fold selects on elapsed validation only. Subsequent folds retrain with
   expanded histories; feedback flags test underperformance for new-data review.
   Reports never authorize promotion. No unattended live retraining is wired.
+- A separate prequential adaptive expert ensemble learns weights only after
+  each matching one-step outcome matures. It reports its adaptive test score
+  independently from the frozen validation-selected strategy. The ordinal
+  replay contract is not a live timestamped label adapter; fixed learning
+  rate and clipped loss need independent economic validation.
 
 Run with a provenance manifest matching the JSONL dataset:
 

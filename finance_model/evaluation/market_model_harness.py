@@ -12,6 +12,7 @@ from dataclasses import asdict
 import numpy as np
 
 from finance_model.evaluation.neural_walk_forward import expanding_folds
+from learning.adaptation.online_ensemble import OnlineForecastEnsemble
 from quant.regime.hmm_enhanced import EnhancedHMM, EnhancedHMMParameters
 from quant.regime.jump_model import StatisticalJumpModel
 
@@ -93,6 +94,19 @@ def evaluate_market_models(prices, *, folds=3, lookback=20, gap=1,
                           "test": _metrics(pred[test], target[test])}
                    for name, pred in scores.items()}
         selected = min(metrics, key=lambda k: metrics[k]["validation"]["mse"])
+        # Separate prequential experiment: weights update only after each
+        # target matures. Never use these scores for static candidate selection.
+        adaptive = OnlineForecastEnsemble(scores, loss_scale=max(float(train.var()), 1e-12))
+        adaptive_predictions = []
+        for j in list(range(validation.stop)) + list(range(test.start, len(indices))):
+            origin = int(indices[j])
+            prediction = adaptive.forecast(origin, {name: p[j] for name, p in scores.items()})
+            if j >= test.start:
+                adaptive_predictions.append(prediction)
+            adaptive.observe(origin, float(target[j]), available_index=origin)
+        adaptive_report = {"test_prequential": _metrics(adaptive_predictions, target[test]),
+                           "final_weights": adaptive.weights,
+                           "promotion_eligible": False}
         # Diagnostic feedback only: future research may investigate a failed
         # held-out comparison, but this cannot authorize changes or trading.
         feedback = {"action": "REVIEW_ON_NEW_DATA",
@@ -100,7 +114,8 @@ def evaluate_market_models(prices, *, folds=3, lookback=20, gap=1,
                     "promotion_eligible": False}
         reports.append({"bounds": asdict(fold), "seed": model_seed,
                         "selected_on_validation": selected,
-                        "scores": metrics, "excluded": excluded, "feedback": feedback})
+                        "scores": metrics, "excluded": excluded, "feedback": feedback,
+                        "adaptive_ensemble": adaptive_report})
     return {"status": "RESEARCH_ONLY", "execution_eligible": False,
             "promotion_eligible": False, "target": "next_observation_log_return",
             "neural_requested": include_neural, "folds": reports,
