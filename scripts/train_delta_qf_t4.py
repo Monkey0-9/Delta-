@@ -124,7 +124,9 @@ def main() -> None:
         min_bars=max(args.lookback + 120, 180),
     )
     args.output_dir.mkdir(parents=True, exist_ok=True)
-    ckpt_dir = args.output_dir / "checkpoints"
+    # Namespace checkpoints by dataset_sha256 prefix so mid-run Colab disconnects
+    # resume seamlessly while new live Alpaca bars trigger clean retraining.
+    ckpt_dir = args.output_dir / "checkpoints" / digest[:12]
 
     report = run_delta_qf_benchmark(
         prices,

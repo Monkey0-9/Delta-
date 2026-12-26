@@ -123,7 +123,7 @@ def test_train_delta_qf_t4_cli_and_colab_notebook(tmp_path):
     rep = json.loads((out_dir / "delta_qf_t4_report.json").read_text(encoding="utf-8"))
     assert rep["status"] == "COMPLETED_RESEARCH_ONLY"
     assert rep["execution_eligible"] is False
-    assert (out_dir / "checkpoints" / "delta_qf_fold_1.pt").is_file()
+    assert (out_dir / "checkpoints" / digest[:12] / "delta_qf_fold_1.pt").is_file()
 
     # 2. Validate regenerated Colab notebook JSON & code cell syntax
     nb = json.loads(Path("notebooks/delta_colab_week_trainer.ipynb").read_text(encoding="utf-8"))
