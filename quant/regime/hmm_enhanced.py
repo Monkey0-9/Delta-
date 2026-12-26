@@ -76,6 +76,15 @@ class EnhancedHMM:
                      + diff ** 2 / vars_safe[None, :, :])
         return ll.sum(axis=-1)
 
+    def _observations(self, X: np.ndarray) -> np.ndarray:
+        X = np.asarray(X, dtype=float)
+        if X.ndim == 1:
+            X = X[:, None]
+        if (X.ndim != 2 or not len(X) or X.shape[1] != self._params.n_features
+                or not np.isfinite(X).all()):
+            raise ValueError("Expected nonempty finite observations with configured features")
+        return X
+
     def fit(self, X: np.ndarray, max_iter: int = 50, tol: float = 1e-4) -> "EnhancedHMM":
         """Fit Gaussian HMM via EM.
 
@@ -87,12 +96,16 @@ class EnhancedHMM:
         Returns:
             Self.
         """
-        X = np.asarray(X, dtype=float)
-        if X.ndim == 1:
-            X = X[:, None]
+        X = self._observations(X)
         T, F = X.shape
         K = self._params.n_states
         s = float(self._params.smoothing)
+        if K < 2 or T < K or not np.isfinite(s) or s <= 0 or max_iter < 1:
+            raise ValueError("Invalid HMM fit configuration or insufficient history")
+        self._fitted = False
+        self._rng = np.random.default_rng(self._params.random_state)
+        self.trans_mat_ = np.ones((K, K)) / K
+        self.init_dist_ = np.ones(K) / K
 
         labels = self._init_states(X)
         for k in range(K):
@@ -157,10 +170,10 @@ class EnhancedHMM:
         return lb
 
     def posterior(self, X: np.ndarray) -> BayesianStatePosterior:
-        """Bayesian smoothed state posterior with uncertainty."""
-        X = np.asarray(X, dtype=float)
-        if X.ndim == 1:
-            X = X[:, None]
+        """Retrospective smoothed posterior; NEVER use as a historical live signal."""
+        if not self._fitted:
+            raise RuntimeError("EnhancedHMM must be fitted first")
+        X = self._observations(X)
         log_em = self._gauss_logpdf(X, self.means_, self.vars_)
         log_alpha, _ = self._forward_log(log_em)
         log_beta = self._backward_log(log_em)
@@ -174,8 +187,16 @@ class EnhancedHMM:
         )
 
     def predict_proba(self, X: np.ndarray) -> np.ndarray:
-        """Posterior state probabilities, shape (T, K)."""
-        return self.posterior(X).gamma
+        """Causal filtered state probabilities p(S_t | X_0,...,X_t).
+
+        Appending a future observation cannot change earlier probabilities
+        for a fixed fitted model. Fit parameters only on the training split.
+        """
+        if not self._fitted:
+            raise RuntimeError("EnhancedHMM must be fitted first")
+        log_em = self._gauss_logpdf(self._observations(X), self.means_, self.vars_)
+        log_alpha, _ = self._forward_log(log_em)
+        return np.exp(log_alpha - logsumexp(log_alpha, axis=1, keepdims=True))
 
     def predict(self, X: np.ndarray) -> np.ndarray:
         """Most likely state per step."""
@@ -198,7 +219,8 @@ class EnhancedHMM:
 
     def uncertainty(self, X: np.ndarray) -> np.ndarray:
         """Per-step posterior entropy (higher = more uncertain)."""
-        return self.posterior(X).entropy
+        p = self.predict_proba(X)
+        return -(p * np.log(np.maximum(p, 1e-12))).sum(axis=1)
 
 
 __all__ = ["EnhancedHMMParameters", "BayesianStatePosterior", "EnhancedHMM"]
