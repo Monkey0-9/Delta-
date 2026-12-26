@@ -38,7 +38,12 @@ from quant.forecasting.deep import (
     TCNForecaster,
     TransformerForecaster,
 )
-from world_model.probabilistic_world import MarkovSwitchingModel
+from world_model.probabilistic_world import (
+    MarkovSwitchingModel,
+    MertonJumpDiffusion,
+    StatisticalJumpModel,
+    StudentTHMM,
+)
 
 
 def _eval_preds(preds: np.ndarray, actuals: np.ndarray, prev_closes: np.ndarray) -> dict:
@@ -269,7 +274,7 @@ def train_cycle(
                     "weights": {k: round(v, 4) for k, v in weights.items()},
                 }
 
-            # 3. Probabilistic Markov Switching World Model
+            # 3. Probabilistic Regime & Jump World Models (Gaussian HMM, Student-t HMM, Statistical Jump Model, Merton Jump-Diffusion)
             rets = np.diff(np.log(closes)).tolist()
             r_tr, r_va, r_te = rets[: tr_end - 1], rets[tr_end - 1 : va_end - 1], rets[va_end - 1 :]
             msm = MarkovSwitchingModel(n_states=3, seed=7).fit(r_tr, iters=15)
@@ -280,9 +285,32 @@ def train_cycle(
             m_g = float(np.mean(r_tr))
             s_g = math.sqrt(max(float(np.var(r_tr)), 1e-10))
             ll_base = sum(MarkovSwitchingModel._logN(x, m_g, s_g) for x in r_te)
+
+            t_hmm = StudentTHMM(n_states=3, df=5.0, seed=7).fit(r_tr, iters=20)
+            (model_dir / "student_t_hmm_3state.json").write_text(
+                json.dumps(asdict(t_hmm), indent=2), encoding="utf-8")
+            t_belief = t_hmm.filter(r_tr + r_va)[-1]
+            ll_thmm = t_hmm.log_likelihood(r_te, initial_belief=t_belief)
+
+            sjm = StatisticalJumpModel(n_states=3, jump_penalty=25.0).fit(r_tr, iters=15)
+            (model_dir / "statistical_jump_3state.json").write_text(
+                json.dumps(asdict(sjm), indent=2), encoding="utf-8")
+            sjm_te = sjm.predict_online(r_te)
+            sjm_jumps = sum(1 for i in range(1, len(sjm_te)) if sjm_te[i] != sjm_te[i - 1])
+
+            mjd = MertonJumpDiffusion().fit(r_tr, iters=20)
+            (model_dir / "merton_jump_diffusion.json").write_text(
+                json.dumps(asdict(mjd), indent=2), encoding="utf-8")
+            ll_mjd = mjd.log_likelihood(r_te)
+
+            best_regime_ll = max(ll_msm, ll_thmm, ll_mjd)
             sym_scores["markov_switching_3state"] = {
                 "oos_log_likelihood_gain": round(float(ll_msm - ll_base), 4),
-                "beats_single_regime": bool(ll_msm > ll_base),
+                "student_t_hmm_oos_ll_gain": round(float(ll_thmm - ll_base), 4),
+                "merton_jump_oos_ll_gain": round(float(ll_mjd - ll_base), 4),
+                "merton_jump_intensity": round(float(mjd.jump_intensity), 4),
+                "sjm_test_jumps": sjm_jumps,
+                "beats_single_regime": bool(best_regime_ll > ll_base),
             }
             ds_res[sym_key] = sym_scores
             summary_rows[ds_path.name]["coverage"][sym_key] = {

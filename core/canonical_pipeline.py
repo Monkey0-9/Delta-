@@ -535,7 +535,14 @@ class CanonicalInstitutionalPipeline:
         return indicators
 
     # 3. ALPHA SIGNAL GENERATION
-    def generate_alpha(self, indicators: TechnicalIndicators, market_indicators: TechnicalIndicators) -> AlphaSignal:
+    def generate_alpha(
+        self,
+        indicators: TechnicalIndicators,
+        market_indicators: TechnicalIndicators,
+        *,
+        asset_returns: np.ndarray | None = None,
+        market_returns: np.ndarray | None = None,
+    ) -> AlphaSignal:
         """Generate normalized, market-neutralized quantitative alpha signal."""
         # 1. Momentum component (50d vs 200d trend)
         trend = (indicators.ma_50 - indicators.ma_200) / indicators.ma_200
@@ -550,9 +557,18 @@ class CanonicalInstitutionalPipeline:
 
         raw_score = (0.6 * mom_comp + 0.4 * rsi_comp) - vol_penalty
 
-        # Neutralize market beta component (simple residualization)
-        mkt_trend = (market_indicators.ma_50 - market_indicators.ma_200) / market_indicators.ma_200
+        # Neutralize market beta using empirical rolling OLS beta when returns are available
         beta_est = 1.0
+        if asset_returns is not None and market_returns is not None:
+            n_cov = min(len(asset_returns), len(market_returns), 60)
+            if n_cov >= 15:
+                ar = np.asarray(asset_returns[-n_cov:], dtype=np.float64)
+                mr = np.asarray(market_returns[-n_cov:], dtype=np.float64)
+                var_m = float(np.var(mr))
+                if var_m > 1e-12:
+                    beta_est = float(np.clip(np.cov(ar, mr)[0, 1] / var_m, -3.0, 4.0))
+
+        mkt_trend = (market_indicators.ma_50 - market_indicators.ma_200) / market_indicators.ma_200
         neutralized_score = float(raw_score - (beta_est * mkt_trend * 0.5))
         neutralized_score = float(np.clip(neutralized_score, -1.0, 1.0))
 
@@ -569,27 +585,52 @@ class CanonicalInstitutionalPipeline:
             confidence=conf,
         )
 
+    @staticmethod
+    def _student_t5_cdf(t_val: float) -> float:
+        """Exact closed-form CDF for Student-t distribution with df=5."""
+        x = t_val / math.sqrt(5.0)
+        denom = 1.0 + x * x
+        return 0.5 + (1.0 / math.pi) * (
+            math.atan(x) + x / denom + (2.0 * x) / (3.0 * denom * denom)
+        )
+
     # 4. FORECAST DISTRIBUTION
-    def forecast_return(self, alpha: AlphaSignal, indicators: TechnicalIndicators, horizon_days: int = 5) -> ReturnForecast:
-        """Generate full probabilistic return distribution P(r_{t+h} | X_t)."""
+    def forecast_return(
+        self,
+        alpha: AlphaSignal,
+        indicators: TechnicalIndicators,
+        horizon_days: int = 5,
+        *,
+        asset_returns: np.ndarray | None = None,
+    ) -> ReturnForecast:
+        """Generate Student-t & empirically calibrated return distribution P(r_{t+h} | X_t)."""
         dt = horizon_days / 252.0
         annualized_mu = alpha.neutralized_score * 0.15  # Alpha scaled to return expectation
         mu = annualized_mu * dt
 
         annualized_sigma = indicators.realized_vol_20d
-        sigma = annualized_sigma * math.sqrt(dt)
+        sigma = max(annualized_sigma * math.sqrt(dt), 1e-6)
 
-        ci_lower = mu - 1.96 * sigma
-        ci_upper = mu + 1.96 * sigma
+        # Student-t (df=5) scale so Var(T_5 * s) = sigma^2 -> s = sigma * sqrt(3/5)
+        t_scale = sigma * math.sqrt(3.0 / 5.0)
+        ci_lower = mu - 2.571 * t_scale  # 95% Student-t(5) interval
+        ci_upper = mu + 2.571 * t_scale
 
-        # Probability return > 0
-        z_zero = -mu / sigma if sigma > 0 else 0.0
-        p_pos = 0.5 * (1.0 + math.erf(-z_zero / math.sqrt(2.0)))
+        # Probability return > 0 under Student-t(5)
+        p_pos = float(np.clip(1.0 - self._student_t5_cdf(-mu / t_scale), 0.0, 1.0))
 
-        # Probability tail loss (> 2 sigma drawdown)
-        p_tail = 0.0228
-
-        baseline_return = 0.0003 * horizon_days  # Passive market drift
+        # Calibrated tail-loss probability P(r < -2*sigma) via Student-t(5) + empirical exceedance
+        tail_cutoff = -2.0 * sigma
+        p_tail_t = float(np.clip(self._student_t5_cdf((tail_cutoff - mu) / t_scale), 1e-4, 0.5))
+        if asset_returns is not None and len(asset_returns) >= 20:
+            ar = np.asarray(asset_returns[-60:], dtype=np.float64)
+            bar_sig = max(float(np.std(ar)), 1e-6)
+            emp_tail = float(np.mean(ar < -2.0 * bar_sig))
+            p_tail = 0.65 * p_tail_t + 0.35 * emp_tail
+            baseline_return = float(np.mean(ar)) * horizon_days
+        else:
+            p_tail = p_tail_t
+            baseline_return = 0.0003 * horizon_days
 
         return ReturnForecast(
             symbol=alpha.symbol,
@@ -605,10 +646,37 @@ class CanonicalInstitutionalPipeline:
         )
 
     # 5. REGIME DETECTION
-    def detect_regime(self, market_ind: TechnicalIndicators) -> MarketRegime:
-        """Classify macro factor regime."""
+    def detect_regime(
+        self,
+        market_ind: TechnicalIndicators,
+        *,
+        market_returns: np.ndarray | None = None,
+    ) -> MarketRegime:
+        """Classify macro factor regime via causal Student-t HMM + BOCPD when history is available."""
         vol = market_ind.realized_vol_20d
         trend = (market_ind.price - market_ind.ma_200) / market_ind.ma_200
+
+        if market_returns is not None and len(market_returns) >= 30:
+            try:
+                from quant.regime.changepoint import BayesianOnlineChangePointDetector
+                from world_model.probabilistic_world import StudentTHMM
+
+                mr = np.asarray(market_returns[-120:], dtype=np.float64)
+                hmm = StudentTHMM(n_states=3, df=5.0, seed=7).fit(mr.tolist(), iters=12)
+                probs = hmm.filter(mr.tolist())[-1]
+                high_state = int(np.argmax(hmm.scales))
+                low_state = int(np.argmin(hmm.scales))
+                sd_mr = max(float(np.std(mr)), 1e-6)
+                cp_prob = float(BayesianOnlineChangePointDetector().detect((mr - float(np.mean(mr))) / sd_mr).changepoint_probs[-1])
+
+                if probs[high_state] >= 0.70 and (vol > 0.35 or cp_prob > 0.45):
+                    return MarketRegime.CRISIS_STRESS
+                if probs[high_state] >= 0.55 or vol > 0.25:
+                    return MarketRegime.HIGH_VOLATILITY
+                if probs[low_state] >= 0.50 and abs(trend) <= 0.03:
+                    return MarketRegime.RANGE_BOUND
+            except Exception:
+                pass
 
         if vol > 0.40:
             return MarketRegime.CRISIS_STRESS
@@ -1187,24 +1255,39 @@ class CanonicalInstitutionalPipeline:
 
         market_sym = "SPY"
         market_ind = self.extract_features(market_sym, bars_map[market_sym])
+        returns_map = {
+            sym: np.diff(np.log(np.maximum(bars_map[sym]["close"].to_numpy(dtype=np.float64), 1e-9)))
+            for sym in bars_map
+            if len(bars_map[sym]) >= 2
+        }
+        mkt_rets = returns_map.get(market_sym)
 
         # Step 2: Features & Indicators
         features_map: dict[str, TechnicalIndicators] = {}
         for sym in symbols:
             features_map[sym] = self.extract_features(sym, bars_map[sym])
 
-        # Step 3: Alpha Signals
+        # Step 3: Alpha Signals (empirical rolling beta neutralization)
         alphas_map: dict[str, AlphaSignal] = {}
         for sym in symbols:
-            alphas_map[sym] = self.generate_alpha(features_map[sym], market_ind)
+            alphas_map[sym] = self.generate_alpha(
+                features_map[sym],
+                market_ind,
+                asset_returns=returns_map.get(sym),
+                market_returns=mkt_rets,
+            )
 
-        # Step 4: Return Forecasts
+        # Step 4: Return Forecasts (Student-t + empirical tail calibration)
         forecasts_map: dict[str, ReturnForecast] = {}
         for sym in symbols:
-            forecasts_map[sym] = self.forecast_return(alphas_map[sym], features_map[sym])
+            forecasts_map[sym] = self.forecast_return(
+                alphas_map[sym],
+                features_map[sym],
+                asset_returns=returns_map.get(sym),
+            )
 
-        # Step 5: Market Regime
-        regime = self.detect_regime(market_ind)
+        # Step 5: Market Regime (Student-t HMM + BOCPD)
+        regime = self.detect_regime(market_ind, market_returns=mkt_rets)
 
         # Current prices
         cur_prices = {sym: ind.price for sym, ind in features_map.items()}

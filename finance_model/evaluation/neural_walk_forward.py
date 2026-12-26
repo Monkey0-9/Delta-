@@ -132,3 +132,195 @@ def evaluate_series(values, *, folds: int = 3, lookback: int = 20, gap: int = 1,
                             "Forecast errors exclude transaction costs and do not measure profit",
                             "Historical source revisions and survivorship bias are not corrected",
                             "Previously examined history is not an independent untouched holdout"]}
+
+
+def harsh_evaluate_series(
+    values,
+    *,
+    folds: int = 3,
+    lookback: int = 20,
+    gap: int = 5,
+    epochs: int = 16,
+    lr_grid: tuple[float, ...] = (1e-3, 3e-3, 5e-3),
+    seed: int = 7,
+    device: str = "cpu",
+    factories=None,
+) -> dict:
+    """Harsh purged/embargoed walk-forward evaluation with validation-only LR tuning & neural ensemble.
+
+    - Enforces purge/embargo gap (default 5 bars) between train/validation/test.
+    - Tunes learning rate strictly on validation MSE per fold and per architecture.
+    - Warm-starts/fine-tunes each architecture across folds with lr_scale=0.25.
+    - Evaluates a validation-weighted Neural Ensemble alongside individual architectures.
+    - Breaks down OOS accuracy across high-volatility vs normal regimes via StudentTHMM.
+    """
+    from quant.forecasting.deep import (
+        GRUAttentionForecaster,
+        LSTMForecaster,
+        NLinearForecaster,
+        TCNForecaster,
+        TransformerForecaster,
+        ensemble_validation_weights,
+    )
+    from world_model.probabilistic_world import StudentTHMM
+
+    series = np.asarray(values, dtype=np.float64)
+    if series.ndim != 1 or not np.isfinite(series).all() or np.any(series <= 0):
+        raise ValueError("Expected a finite positive price series")
+    plan = expanding_folds(len(series), folds=folds, lookback=lookback, gap=gap)
+    if factories is None:
+        factories = {
+            cls.name: cls
+            for cls in (
+                LSTMForecaster,
+                TransformerForecaster,
+                TCNForecaster,
+                NLinearForecaster,
+                GRUAttentionForecaster,
+            )
+        }
+    collected = {name: [] for name in ["persistence", *factories, "neural_ensemble", "selected_strategy"]}
+    actuals, previous_values, results = [], [], []
+    high_vol_flags: list[np.ndarray] = []
+    prev_models: dict[str, object] = {}
+
+    for index, fold in enumerate(plan):
+        actual = series[fold.test_start:fold.test_end]
+        previous = series[fold.test_start - 1:fold.test_end - 1]
+        val_actual = series[fold.validation_start:fold.validation_end]
+        val_previous = series[fold.validation_start - 1:fold.validation_end - 1]
+        scores = {
+            "persistence": {
+                "validation": forecast_metrics(val_previous, val_actual, val_previous),
+                "test": forecast_metrics(previous, actual, previous),
+            }
+        }
+        predictions = {"persistence": previous}
+        val_mses: dict[str, float] = {}
+        val_preds: dict[str, np.ndarray] = {}
+
+        # Fit StudentTHMM causally on train+val returns to tag high-vol vs normal test bars
+        train_val_rets = np.diff(np.log(series[:fold.validation_end])).tolist()
+        test_rets = np.diff(np.log(series[fold.test_start - 1:fold.test_end])).tolist()
+        try:
+            hmm = StudentTHMM(n_states=2, df=5.0, seed=seed + index).fit(train_val_rets, iters=15)
+            high_state = int(np.argmax(hmm.scales))
+            probs = hmm.filter(train_val_rets + test_rets)[-len(test_rets):]
+            high_vol_flags.append(np.array([p[high_state] >= 0.5 for p in probs], dtype=bool))
+        except Exception:
+            high_vol_flags.append(np.zeros(len(actual), dtype=bool))
+
+        for name, factory in factories.items():
+            best_model = None
+            best_val_mse = float("inf")
+            best_lr = lr_grid[0]
+            best_val_pred = None
+            for lr in lr_grid:
+                cand = factory(
+                    lookback=lookback,
+                    epochs=epochs,
+                    lr=lr,
+                    seed=seed + index,
+                    loss_type="huber",
+                    device=device,
+                )
+                cand.fit(
+                    series[:fold.train_end],
+                    validation_series=series[fold.validation_start:fold.validation_end],
+                    validation_context=series[fold.validation_start - lookback:fold.validation_start],
+                )
+                vp = cand.predict_history(series[:fold.validation_end], start=fold.validation_start)
+                vmse = forecast_metrics(vp, val_actual, val_previous)["mse"]
+                if vmse < best_val_mse:
+                    best_val_mse = vmse
+                    best_model = cand
+                    best_lr = lr
+                    best_val_pred = vp
+
+            # Optional fine-tune transfer from previous fold if it improves validation MSE
+            if name in prev_models:
+                ft_cand = prev_models[name]
+                ft_cand.fine_tune(
+                    series[:fold.train_end],
+                    epochs=max(4, epochs // 3),
+                    lr_scale=0.25,
+                    validation_series=series[fold.validation_start:fold.validation_end],
+                    validation_context=series[fold.validation_start - lookback:fold.validation_start],
+                )
+                ft_vp = ft_cand.predict_history(series[:fold.validation_end], start=fold.validation_start)
+                ft_vmse = forecast_metrics(ft_vp, val_actual, val_previous)["mse"]
+                if ft_vmse < best_val_mse:
+                    best_val_mse = ft_vmse
+                    best_model = ft_cand
+                    best_val_pred = ft_vp
+
+            prev_models[name] = best_model
+            val_mses[name] = best_val_mse
+            val_preds[name] = best_val_pred
+            predictions[name] = best_model.predict_history(series[:fold.test_end], start=fold.test_start)
+            scores[name] = {
+                "tuned_lr": best_lr,
+                "validation": forecast_metrics(best_val_pred, val_actual, val_previous),
+                "test": forecast_metrics(predictions[name], actual, previous),
+                "best_epoch": best_model.best_epoch_,
+                "epochs_run": len(best_model.history_),
+            }
+
+        ens_weights = ensemble_validation_weights(val_mses)
+        ens_val = sum(ens_weights[n] * val_preds[n] for n in factories)
+        ens_test = sum(ens_weights[n] * predictions[n] for n in factories)
+        predictions["neural_ensemble"] = ens_test
+        scores["neural_ensemble"] = {
+            "weights": ens_weights,
+            "validation": forecast_metrics(ens_val, val_actual, val_previous),
+            "test": forecast_metrics(ens_test, actual, previous),
+        }
+
+        selected = min(scores, key=lambda n: scores[n]["validation"]["mse"])
+        predictions["selected_strategy"] = predictions[selected]
+        for n, pred in predictions.items():
+            collected[n].append(pred)
+        actuals.append(actual)
+        previous_values.append(previous)
+        results.append({
+            "fold": index + 1,
+            "bounds": asdict(fold),
+            "seed": seed + index,
+            "selected_on_validation": selected,
+            "scores": scores,
+        })
+
+    truth, previous = np.concatenate(actuals), np.concatenate(previous_values)
+    hv_mask = np.concatenate(high_vol_flags)
+    regime_breakdown = {}
+    if hv_mask.any():
+        regime_breakdown["high_vol"] = {
+            name: forecast_metrics(np.concatenate(pred)[hv_mask], truth[hv_mask], previous[hv_mask])
+            for name, pred in collected.items()
+        }
+    if (~hv_mask).any():
+        regime_breakdown["normal_vol"] = {
+            name: forecast_metrics(np.concatenate(pred)[~hv_mask], truth[~hv_mask], previous[~hv_mask])
+            for name, pred in collected.items()
+        }
+
+    return {
+        "configuration": {
+            "mode": "harsh_purged_walk_forward",
+            "folds": folds,
+            "lookback": lookback,
+            "gap": gap,
+            "epochs": epochs,
+            "lr_grid": list(lr_grid),
+            "seed": seed,
+            "device": device,
+            "loss": "huber",
+        },
+        "folds": results,
+        "aggregate": {
+            name: forecast_metrics(np.concatenate(pred), truth, previous)
+            for name, pred in collected.items()
+        },
+        "regime_breakdown": regime_breakdown,
+        "execution_eligible": False,
+    }

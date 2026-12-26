@@ -123,8 +123,14 @@ impl RiskGate {
             return Err(DeltaError::RiskRejected(RejectReason::MaxOrderNotionalExceeded));
         }
 
-        // Max gross exposure check
-        let projected_gross = current_gross_exposure.checked_add(order_notional)?;
+        // Max gross exposure check (position-reducing/closing orders do not increase gross exposure)
+        let delta_abs_qty = projected_pos.abs().0.saturating_sub(current_pos_qty.abs().0);
+        let gross_increase = if delta_abs_qty > 0 {
+            Money::from_price_qty(ref_price, Qty(delta_abs_qty))?
+        } else {
+            Money(0)
+        };
+        let projected_gross = current_gross_exposure.checked_add(gross_increase)?;
         if projected_gross.0 > self.limits.max_gross_exposure.0 {
             return Err(DeltaError::RiskRejected(RejectReason::MaxGrossExposureExceeded));
         }
@@ -591,9 +597,17 @@ impl ExecutionSimulator {
         }
 
         let execution_notional = Money::from_price_qty(fill_price, fill_qty)?;
+        let signed_fill_delta = Qty(fill_qty.0.saturating_mul(order.side.sign()));
+        let projected_fill_pos = cur_qty.checked_add(signed_fill_delta)?;
+        let fill_delta_abs = projected_fill_pos.abs().0.saturating_sub(cur_qty.abs().0);
+        let gross_increase = if fill_delta_abs > 0 {
+            Money::from_price_qty(fill_price, Qty(fill_delta_abs))?
+        } else {
+            Money(0)
+        };
         let rejection = if execution_notional.0 > self.risk_gate.limits.max_order_notional.0 {
             Some(RejectReason::MaxOrderNotionalExceeded)
-        } else if gross.checked_add(execution_notional)?.0 > self.risk_gate.limits.max_gross_exposure.0 {
+        } else if gross.checked_add(gross_increase)?.0 > self.risk_gate.limits.max_gross_exposure.0 {
             Some(RejectReason::MaxGrossExposureExceeded)
         } else {
             None
@@ -935,5 +949,46 @@ mod tests {
         let expected = Money::from_price_qty(slot.last_price.unwrap(), slot.position.qty).unwrap().0;
         assert_eq!(dm, expected);
         assert_eq!(dg, expected.abs());
+    }
+
+    #[test]
+    fn risk_gate_allows_position_closing_order_at_gross_limit() {
+        let limits = RiskLimits {
+            max_gross_exposure: Money::from_f64(10_000.0).unwrap(),
+            ..Default::default()
+        };
+        let mut gate = RiskGate::new(limits);
+        let px = Price::from_f64(100.0).unwrap();
+        let cur_pos = Qty::from_f64(100.0).unwrap();
+        let cur_gross = Money::from_f64(10_000.0).unwrap();
+
+        // Position-closing sell at gross limit must succeed
+        let close_order = Order {
+            client_order_id: 1,
+            symbol_id: 0,
+            ts_ns: 1_000,
+            side: Side::Sell,
+            order_type: OrderType::Market,
+            tif: delta_types::TimeInForce::Ioc,
+            qty: Qty::from_f64(100.0).unwrap(),
+            limit_price: None,
+        };
+        assert!(gate.check_order(&close_order, px, Some(999), cur_pos, cur_gross, 0).is_ok());
+
+        // Exposure-increasing buy at gross limit must still be rejected
+        let open_order = Order {
+            client_order_id: 2,
+            symbol_id: 0,
+            ts_ns: 2_000,
+            side: Side::Buy,
+            order_type: OrderType::Market,
+            tif: delta_types::TimeInForce::Ioc,
+            qty: Qty::from_f64(1.0).unwrap(),
+            limit_price: None,
+        };
+        assert!(matches!(
+            gate.check_order(&open_order, px, Some(1_999), cur_pos, cur_gross, 0),
+            Err(DeltaError::RiskRejected(RejectReason::MaxGrossExposureExceeded))
+        ));
     }
 }

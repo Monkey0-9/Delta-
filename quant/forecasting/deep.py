@@ -61,7 +61,7 @@ def _seeded(seed: int = 0) -> None:
 
 
 def _causal_seq_features(X):
-    """Build (B, L, 5) strictly causal, level-invariant features from (B, L) windows."""
+    """Build (B, L, 7) strictly causal, level-invariant features from (B, L) windows."""
     import torch
 
     B, L = X.shape
@@ -89,7 +89,27 @@ def _causal_seq_features(X):
     log_vol = torch.log1p(causal_vol)
     vol_adj_ret = (diff1 / (causal_vol + 1e-3)).clamp(-10.0, 10.0)
 
-    return torch.stack([norm_diff1, norm_diff3, norm_dev, log_vol, vol_adj_ret], dim=-1)
+    # Causal EMA(3) - EMA(10) momentum spread normalized by causal volatility
+    alpha_fast, alpha_slow = 2.0 / 4.0, 2.0 / 11.0
+    ema_fast = X[:, :1].clone()
+    ema_slow = X[:, :1].clone()
+    ema_spread_cols = [torch.zeros_like(X[:, :1])]
+    for t in range(1, L):
+        xt = X[:, t:t + 1]
+        ema_fast = alpha_fast * xt + (1.0 - alpha_fast) * ema_fast
+        ema_slow = alpha_slow * xt + (1.0 - alpha_slow) * ema_slow
+        ema_spread_cols.append(ema_fast - ema_slow)
+    ema_spread = (torch.cat(ema_spread_cols, dim=1) * inv_scale).clamp(-10.0, 10.0)
+
+    # Causal RSI-like directional pressure in [-1, 1]
+    pos_cum = torch.cumsum(torch.clamp(diff1, min=0.0), dim=1)
+    neg_cum = torch.cumsum(torch.clamp(-diff1, min=0.0), dim=1)
+    rsi_like = (pos_cum - neg_cum) / (pos_cum + neg_cum + 1e-4)
+
+    return torch.stack(
+        [norm_diff1, norm_diff3, norm_dev, log_vol, vol_adj_ret, ema_spread, rsi_like],
+        dim=-1,
+    )
 
 
 def _window_local_vol(X):
@@ -236,6 +256,97 @@ class _SequenceForecaster:
         self._fitted = True
         return self
 
+    def fine_tune(
+        self,
+        series: np.ndarray,
+        val_frac: float = 0.2,
+        *,
+        epochs: int = 6,
+        lr_scale: float = 0.25,
+        validation_series=None,
+        validation_context=None,
+    ):
+        """Fine-tune an already-fitted network on new regime data with lower LR & cosine decay."""
+        import torch
+
+        if not self._fitted:
+            raise ValueError("fine_tune requires an already-fitted model.")
+        if epochs < 1 or not math.isfinite(lr_scale) or lr_scale <= 0:
+            raise ValueError("epochs >= 1 and positive finite lr_scale required.")
+        train, validation = (
+            train_val_split(series, val_frac)
+            if validation_series is None
+            else (_series(series), _series(validation_series))
+        )
+        if validation_context is not None:
+            context = _series(validation_context)
+            if len(context) != self._lookback:
+                raise ValueError("validation_context must contain exactly lookback observations.")
+        else:
+            context = train[-self._lookback:]
+        X, y = _windows(train, self._lookback, self._mu, self._sd)
+        Xv, yv = _windows(np.concatenate([context, validation]), self._lookback, self._mu, self._sd)
+        device = self._resolve_device(len(X))
+        self._to_device(device)
+        X, y = X.to(device), y.to(device)
+        Xv, yv = Xv.to(device), yv.to(device)
+
+        params = [p for m in self._modules() for p in m.parameters()]
+        ft_lr = self._lr * lr_scale
+        opt = torch.optim.AdamW(params, lr=ft_lr, weight_decay=5e-3)
+        scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
+            opt, T_max=max(1, epochs), eta_min=ft_lr * 0.05
+        )
+        best_loss = float("inf")
+        best_state = [copy.deepcopy(m.state_dict()) for m in self._modules()]
+        stale = 0
+        for epoch in range(epochs):
+            self._mode(True)
+            total_mse = 0.0
+            gen = torch.Generator(device="cpu").manual_seed(self._seed + 1000 + epoch)
+            perm = torch.randperm(len(X), generator=gen).to(X.device)
+            X_ep, y_ep = X[perm], y[perm]
+            for start in range(0, len(X_ep), self._batch_size):
+                xb, yb = X_ep[start:start + self._batch_size], y_ep[start:start + self._batch_size]
+                opt.zero_grad(set_to_none=True)
+                pred = self._forward(xb)
+                loss = (
+                    torch.nn.functional.smooth_l1_loss(pred, yb, beta=0.5)
+                    if self._loss_type == "huber"
+                    else torch.nn.functional.mse_loss(pred, yb)
+                )
+                if not torch.isfinite(loss):
+                    raise ValueError("non-finite fine-tuning loss; model unavailable.")
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(params, 1.0, error_if_nonfinite=True)
+                opt.step()
+                with torch.no_grad():
+                    total_mse += torch.nn.functional.mse_loss(pred, yb).item() * len(xb)
+            scheduler.step()
+            self._mode(False)
+            with torch.no_grad():
+                val_total = 0.0
+                for start in range(0, len(Xv), self._batch_size):
+                    xv, yb = Xv[start:start + self._batch_size], yv[start:start + self._batch_size]
+                    val_total += torch.nn.functional.mse_loss(self._forward(xv), yb, reduction="sum").item()
+                val_loss = val_total / len(Xv)
+            self.history_.append({"epoch": len(self.history_) + 1, "train_mse": total_mse / len(X),
+                                  "validation_mse": val_loss})
+            if val_loss < best_loss:
+                best_loss, stale = val_loss, 0
+                best_state = [copy.deepcopy(m.state_dict()) for m in self._modules()]
+                self.best_epoch_ = len(self.history_)
+            else:
+                stale += 1
+                if stale >= self._patience:
+                    break
+        for module, state in zip(self._modules(), best_state):
+            module.load_state_dict(state)
+        self._to_device(torch.device("cpu"))
+        self.validation_mse_ = best_loss * self._sd ** 2
+        self._mode(False)
+        return self
+
     def predict_next(self, recent: np.ndarray) -> float:
         import torch
 
@@ -315,7 +426,7 @@ class LSTMForecaster(_SequenceForecaster):
         if hidden < 1:
             raise ValueError("hidden must be positive.")
         self._in_proj = nn.Sequential(
-            nn.Linear(5, hidden),
+            nn.Linear(7, hidden),
             nn.LayerNorm(hidden),
             nn.GELU(),
         )
@@ -333,7 +444,7 @@ class LSTMForecaster(_SequenceForecaster):
         feats = _causal_seq_features(X)
         h = self._in_proj(feats)
         out, _ = self._lstm(h)
-        delta = self._head(self._norm(out[:, -1, :] + h[:, -1, :])).squeeze(-1)
+        delta = self._head(self._norm(out[:, -1, :] + h[:, -1, :])).squeeze(-1) * _window_local_vol(X)
         return X[:, -1] + delta
 
 
@@ -357,7 +468,7 @@ class TransformerForecaster(_SequenceForecaster):
             activation="gelu", norm_first=True,
         )
         self._enc = nn.TransformerEncoder(layer, num_layers=layers, enable_nested_tensor=False)
-        self._in = nn.Linear(5, d_model)
+        self._in = nn.Linear(7, d_model)
         self._norm = nn.LayerNorm(d_model)
         self._head = nn.Linear(d_model, 1)
         nn.init.normal_(self._head.weight, mean=0.0, std=0.02)
@@ -383,7 +494,7 @@ class TransformerForecaster(_SequenceForecaster):
         mask = self._causal_mask[:L, :L].to(X.device, dtype=X.dtype)
         h = self._in(feats) + pos
         h = self._enc(h, mask=mask, is_causal=True)
-        delta = self._head(self._norm(h[:, -1, :])).squeeze(-1)
+        delta = self._head(self._norm(h[:, -1, :])).squeeze(-1) * _window_local_vol(X)
         return X[:, -1] + delta
 
 
@@ -402,7 +513,7 @@ class TCNForecaster(_SequenceForecaster):
 
         if channels < 2 or kernel_size < 2 or levels < 1:
             raise ValueError("channels >= 2, kernel_size >= 2, levels >= 1 required.")
-        self._stem = nn.Conv1d(5, channels, kernel_size=1)
+        self._stem = nn.Conv1d(7, channels, kernel_size=1)
         blocks = []
         for lvl in range(levels):
             dilation = 2 ** lvl
@@ -423,7 +534,7 @@ class TCNForecaster(_SequenceForecaster):
         for blk in self._blocks:
             h = blk(h)
         last = self._norm(h[:, :, -1])
-        delta = self._head(last).squeeze(-1)
+        delta = self._head(last).squeeze(-1) * _window_local_vol(X)
         return X[:, -1] + delta
 
 
@@ -511,7 +622,7 @@ class GRUAttentionForecaster(_SequenceForecaster):
 
         if hidden < 2 or nhead < 1 or hidden % nhead != 0:
             raise ValueError("hidden >= 2, nhead >= 1, and hidden % nhead == 0 required.")
-        self._in = nn.Sequential(nn.Linear(5, hidden), nn.LayerNorm(hidden), nn.GELU())
+        self._in = nn.Sequential(nn.Linear(7, hidden), nn.LayerNorm(hidden), nn.GELU())
         self._gru = nn.GRU(input_size=hidden, hidden_size=hidden, batch_first=True)
         self._attn = nn.MultiheadAttention(embed_dim=hidden, num_heads=nhead,
                                            dropout=dropout, batch_first=True)
@@ -530,5 +641,18 @@ class GRUAttentionForecaster(_SequenceForecaster):
         q = seq[:, -1:, :]
         ctx, _ = self._attn(q, seq, seq, need_weights=False)
         pooled = self._norm(q[:, 0, :] + ctx[:, 0, :])
-        delta = self._head(pooled).squeeze(-1)
+        delta = self._head(pooled).squeeze(-1) * _window_local_vol(X)
         return X[:, -1] + delta
+
+
+def ensemble_validation_weights(val_mses: dict[str, float], temperature: float = 1.0) -> dict[str, float]:
+    """Compute inverse-validation-MSE softmax weights across candidate forecasters."""
+    if not val_mses:
+        raise ValueError("val_mses must be non-empty")
+    vals = np.array([max(float(v), 1e-12) for v in val_mses.values()], dtype=np.float64)
+    med = float(np.median(vals)) or 1.0
+    scores = -vals / (med * max(float(temperature), 1e-3))
+    scores -= np.max(scores)
+    exps = np.exp(scores)
+    probs = exps / np.sum(exps)
+    return {name: float(w) for name, w in zip(val_mses.keys(), probs)}

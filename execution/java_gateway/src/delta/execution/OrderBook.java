@@ -15,12 +15,12 @@ public final class OrderBook {
         public long quantity;
         public final long timestampNs;
 
-        public BookOrder(String clOrdId, byte side, long priceTicks, long quantity, long timestampNs) {
+        public BookOrder(String clOrdId, byte side, long priceTicks, long initialQuantity, long remainingQuantity, long timestampNs) {
             this.clOrdId = clOrdId;
             this.side = side;
             this.priceTicks = priceTicks;
-            this.initialQuantity = quantity;
-            this.quantity = quantity;
+            this.initialQuantity = initialQuantity;
+            this.quantity = remainingQuantity;
             this.timestampNs = timestampNs;
         }
     }
@@ -31,6 +31,7 @@ public final class OrderBook {
     // Asks ascending
     private final TreeMap<Long, List<BookOrder>> asks = new TreeMap<>();
     private final Map<String, BookOrder> activeOrders = new HashMap<>();
+    private final Set<String> seenOrderIds = new HashSet<>();
     private final List<OrderEvent> reportScratch = new ArrayList<>(64);
     private final OrderEvent[] reportPool = new OrderEvent[256];
     private int poolIdx = 0;
@@ -49,6 +50,20 @@ public final class OrderBook {
     }
 
     public synchronized List<OrderEvent> match(OrderEvent incoming) {
+        if (incoming.clOrdId == null || incoming.clOrdId.isEmpty() || !seenOrderIds.add(incoming.clOrdId)) {
+            OrderEvent reject = new OrderEvent();
+            reject.clOrdId = incoming.clOrdId;
+            reject.symbol = this.symbol;
+            reject.side = incoming.side;
+            reject.priceTicks = incoming.priceTicks;
+            reject.quantity = incoming.quantity;
+            reject.filledQuantity = 0;
+            reject.cumQuantity = 0;
+            reject.execType = 8; // Rejected
+            reject.ordStatus = 8; // Rejected
+            reject.timestampNs = incoming.timestampNs;
+            return Collections.singletonList(reject);
+        }
         reportScratch.clear();
         poolIdx = 0;
         List<OrderEvent> executionReports = new ArrayList<>();
@@ -117,7 +132,7 @@ public final class OrderBook {
 
         // Place remainder in book if Limit order
         if (remainingQty > 0 && incoming.orderType == 2) {
-            BookOrder bookOrder = new BookOrder(incoming.clOrdId, side, limitPrice, remainingQty, incoming.timestampNs);
+            BookOrder bookOrder = new BookOrder(incoming.clOrdId, side, limitPrice, incoming.quantity, remainingQty, incoming.timestampNs);
             TreeMap<Long, List<BookOrder>> sameSide = (side == 1) ? bids : asks;
             sameSide.computeIfAbsent(limitPrice, k -> new ArrayList<>()).add(bookOrder);
             activeOrders.put(incoming.clOrdId, bookOrder);

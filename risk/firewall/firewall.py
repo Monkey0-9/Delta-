@@ -351,13 +351,19 @@ class RiskFirewall:
         ):
             reasons.append("intraday_position_breach")
 
+        new_pos_qty = pos_qty + signed
+        delta_abs_qty = abs(new_pos_qty) - abs(pos_qty)
+
         if ref_price is not None and ref_price > 0:
             if current_position_notional is None:
                 # Backward-compatible estimate from qty position.
                 current_notional = abs(pos_qty) * ref_price
             else:
                 current_notional = abs(current_position_notional)
-            new_notional = current_notional + intent.quantity * ref_price
+            if current_position is not None:
+                new_notional = max(Decimal("0"), current_notional + delta_abs_qty * ref_price)
+            else:
+                new_notional = current_notional + intent.quantity * ref_price
             if new_notional > self._limits.max_position_notional:
                 reasons.append("position_notional_breach")
 
@@ -376,7 +382,12 @@ class RiskFirewall:
             elif portfolio_equity <= 0:
                 reasons.append("portfolio_ceiling_unevaluable_no_equity")
             else:
-                new_gross = portfolio_gross + intent.quantity * ref_price
+                gross_delta = (
+                    delta_abs_qty * ref_price
+                    if current_position is not None
+                    else intent.quantity * ref_price
+                )
+                new_gross = max(Decimal("0"), portfolio_gross + gross_delta)
                 if new_gross > self._limits.max_gross_exposure:
                     reasons.append("gross_exposure_breach")
                 if new_gross / portfolio_equity > self._limits.max_leverage:

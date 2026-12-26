@@ -218,12 +218,84 @@ class TickData:
             elif isinstance(self.data, OrderBookUpdate):
                 result["order_book"] = {
                     "side": self.data.side,
+                    "update_type": self.data.update_type,
                     "total_size": self.data.total_size,
                     "weighted_avg_price": self.data.weighted_average_price,
-                    "num_levels": len(self.data.levels)
+                    "num_levels": len(self.data.levels),
+                    "levels": [
+                        {
+                            "price": lvl.price,
+                            "size": lvl.size,
+                            "num_orders": lvl.num_orders,
+                            "exchange": lvl.exchange,
+                        }
+                        for lvl in self.data.levels
+                    ],
                 }
         
         return result
+
+    @classmethod
+    def from_dict(cls, tick_dict: Dict, *, default_symbol: str = "", default_tick_id: str = "") -> 'TickData':
+        """Reconstruct TickData including its Quote/Trade/OrderBookUpdate payload."""
+        tick_type = TickType(tick_dict.get("tick_type", "QUOTE"))
+        ts = datetime.fromisoformat(tick_dict["timestamp"])
+        exchange = tick_dict.get("exchange", "")
+        symbol = tick_dict.get("symbol", default_symbol)
+        seq = int(tick_dict.get("sequence_number", 0))
+        payload: Union[Quote, Trade, OrderBookUpdate, None] = None
+        if tick_type == TickType.QUOTE and isinstance(tick_dict.get("quote"), dict):
+            q = tick_dict["quote"]
+            payload = Quote(
+                symbol=symbol,
+                exchange=exchange,
+                bid_price=float(q["bid_price"]),
+                ask_price=float(q["ask_price"]),
+                bid_size=float(q["bid_size"]),
+                ask_size=float(q["ask_size"]),
+                timestamp=ts,
+                sequence_number=seq,
+            )
+        elif tick_type == TickType.TRADE and isinstance(tick_dict.get("trade"), dict):
+            tr = tick_dict["trade"]
+            payload = Trade(
+                symbol=symbol,
+                exchange=exchange,
+                price=float(tr["price"]),
+                quantity=float(tr["quantity"]),
+                trade_id=str(tr.get("trade_id", "")),
+                timestamp=ts,
+                sequence_number=seq,
+            )
+        elif tick_type == TickType.ORDER_BOOK_UPDATE and isinstance(tick_dict.get("order_book"), dict):
+            ob = tick_dict["order_book"]
+            levels = [
+                OrderBookLevel(
+                    price=float(lvl["price"]),
+                    size=float(lvl["size"]),
+                    num_orders=int(lvl.get("num_orders", 1)),
+                    exchange=str(lvl.get("exchange", exchange)),
+                )
+                for lvl in ob.get("levels", [])
+            ]
+            payload = OrderBookUpdate(
+                symbol=symbol,
+                exchange=exchange,
+                side=str(ob.get("side", "BID")),
+                levels=levels,
+                update_type=str(ob.get("update_type", "SNAPSHOT")),
+                timestamp=ts,
+                sequence_number=seq,
+            )
+        return cls(
+            tick_id=tick_dict.get("tick_id", default_tick_id),
+            tick_type=tick_type,
+            data=payload,
+            timestamp=ts,
+            exchange=exchange,
+            symbol=symbol,
+            sequence_number=seq,
+        )
 
 
 class TickAggregator:

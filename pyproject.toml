@@ -89,14 +89,17 @@ known-first-party = ["agent", "agents", "apps", "benchmark", "brokers", "config"
 
 [tool.setuptools]
 include-package-data = true
+py-modules = ["delta_compat"]
 
 [tool.setuptools.packages.find]
 where = ["."]
 include = [
     "agent*",
     "agents*",
+    "ai*",
     "apps*",
     "trader*",
+    "trading*",
     "delta_os*",
     "delta_tui*",
     "delta_omega*",
@@ -115,6 +118,7 @@ include = [
     "learning*",
     "market_data*",
     "memory*",
+    "models*",
     "monitoring*",
     "observability*",
     "portfolio*",

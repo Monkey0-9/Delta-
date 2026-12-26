@@ -163,6 +163,36 @@ class NextConceptModel:
             elif obi < -0.25:
                 activations["MICRO_ORDER_BOOK_IMBALANCE_ASK"] = 0.85
 
+            # Macro & curve metrics
+            yc_slope = metrics.get("yield_curve_10y_2y")
+            if yc_slope is not None:
+                if yc_slope < 0.0:
+                    activations["MACRO_YIELD_CURVE_INVERSION"] = 0.9
+                elif yc_slope > 1.5:
+                    activations["MACRO_YIELD_CURVE_STEEPENING"] = 0.85
+
+            # Drawdown / capitulation & derivatives skew / VRP
+            dd_pct = metrics.get("drawdown_pct", 0.0)
+            if dd_pct > 0.15:
+                activations["SENT_CAPITULATION_BOTTOM"] = 0.9
+                activations["RISK_TAIL_EVENT_ELEVATED"] = max(
+                    activations.get("RISK_TAIL_EVENT_ELEVATED", 0.0), 0.85
+                )
+
+            iv_rv = metrics.get("iv_rv_spread", 0.0)
+            if iv_rv > 0.05:
+                activations["VOL_VARIANCE_PREMIUM_SPIKE"] = 0.85
+            if iv_rv > 0.10:
+                activations["VOL_IMPLIED_REALIZED_DIVERGENCE"] = 0.85
+
+            short_pct = metrics.get("short_interest_pct", 0.0)
+            if short_pct > 0.20:
+                activations["SENT_SHORT_INTEREST_CROWDING"] = 0.9
+
+            put_skew = metrics.get("put_call_skew", 0.0)
+            if put_skew > 1.2:
+                activations["VOL_SKEW_STEEPENING"] = 0.85
+
         # 3. Blend activated concept vectors into query representation
         if activations:
             query = np.zeros(8, dtype=np.float32)
@@ -213,12 +243,13 @@ class NextConceptModel:
         step_entropies: List[float] = []
 
         active_cid = current_cid
-        for _ in range(request.horizon):
+        for step_idx in range(request.horizon):
             priors = get_transition_priors(active_cid)
             prior_arr = np.array([priors[cid] for cid in CONCEPT_IDS], dtype=np.float64)
 
-            # Modulate transition priors with current context similarities
-            blended = 0.6 * prior_arr + 0.4 * init_probs.astype(np.float64)
+            # Decay immediate-context weight over horizon so Markov dynamics govern longer steps
+            ctx_weight = 0.4 * (0.8 ** step_idx)
+            blended = (1.0 - ctx_weight) * prior_arr + ctx_weight * init_probs.astype(np.float64)
             blended /= np.sum(blended) + 1e-12
 
             # Compute entropy of transition distribution

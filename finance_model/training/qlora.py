@@ -104,8 +104,8 @@ def build_quantization_config() -> Any | None:
 
 def build_lora_config() -> LoraConfig:
     return LoraConfig(
-        r=8,
-        lora_alpha=16,
+        r=16,
+        lora_alpha=32,
         lora_dropout=0.05,
         bias="none",
         task_type="CAUSAL_LM",
@@ -329,10 +329,17 @@ def train_sft(
     # Stage-2 L3 precision agrees with hardware capability (tested).
     _use_bf16 = bool(cuda_available() and torch.cuda.is_bf16_supported())
     _use_fp16 = bool(cuda_available() and not _use_bf16)
+    _steps_per_epoch = max(1, len(tokenized_dataset) // max(1, config.per_device_train_batch_size * config.gradient_accumulation_steps))
+    _total_est_steps = max(1, int(_steps_per_epoch * config.num_train_epochs))
+    _warmup_steps = max(1, int(0.06 * _total_est_steps)) if _total_est_steps >= 10 else 0
     training_args = TrainingArguments(
         output_dir=config.output_dir,
         num_train_epochs=config.num_train_epochs,
         learning_rate=config.learning_rate,
+        lr_scheduler_type="cosine",
+        warmup_steps=_warmup_steps,
+        weight_decay=0.01,
+        optim="paged_adamw_8bit" if actual_qlora else "adamw_torch",
         per_device_train_batch_size=config.per_device_train_batch_size,
         per_device_eval_batch_size=1,
         gradient_accumulation_steps=config.gradient_accumulation_steps,
@@ -347,6 +354,7 @@ def train_sft(
         remove_unused_columns=False,
         fp16=_use_fp16,
         bf16=_use_bf16,
+        tf32=_use_bf16,
         dataloader_pin_memory=False,
         seed=config.seed,
         data_seed=config.seed,

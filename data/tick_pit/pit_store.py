@@ -23,6 +23,13 @@ from .tick_data import TickData, TickType
 from .timestamps import DataTimestamps, TimestampType
 
 
+def _to_utc(dt: datetime) -> datetime:
+    """Normalize a datetime to UTC for offset-safe PIT comparisons."""
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 class PITStorageType(Enum):
     """PIT storage type enumeration."""
     SQLITE = "SQLITE"
@@ -304,14 +311,14 @@ class PITStore:
                 tick.symbol,
                 tick.tick_type.value,
                 data_json,
-                timestamps.event_time.isoformat(),
-                timestamps.source_timestamp.isoformat(),
-                timestamps.publication_timestamp.isoformat(),
-                timestamps.available_timestamp.isoformat(),
-                timestamps.ingestion_timestamp.isoformat(),
-                timestamps.revision_timestamp.isoformat() if timestamps.revision_timestamp else None,
-                timestamps.decision_timestamp.isoformat() if timestamps.decision_timestamp else None,
-                timestamps.processing_timestamp.isoformat(),
+                _to_utc(timestamps.event_time).isoformat(),
+                _to_utc(timestamps.source_timestamp).isoformat(),
+                _to_utc(timestamps.publication_timestamp).isoformat(),
+                _to_utc(timestamps.available_timestamp).isoformat(),
+                _to_utc(timestamps.ingestion_timestamp).isoformat(),
+                _to_utc(timestamps.revision_timestamp).isoformat() if timestamps.revision_timestamp else None,
+                _to_utc(timestamps.decision_timestamp).isoformat() if timestamps.decision_timestamp else None,
+                _to_utc(timestamps.processing_timestamp).isoformat(),
                 source,
                 tick.sequence_number,
                 quality_score,
@@ -337,7 +344,8 @@ class PITStore:
         with self.lock:
             cursor = self.conn.cursor()
             
-            # Build query
+            # Build query (filter available_timestamp in Python after UTC
+            # normalization so mixed timezone offsets never leak future data).
             sql = """
                 SELECT tick_id, data_json, event_time, source_timestamp,
                        publication_timestamp, available_timestamp,
@@ -345,10 +353,9 @@ class PITStore:
                        quality_score, timestamp_hash, data_hash
                 FROM ticks
                 WHERE symbol = ?
-                AND available_timestamp <= ?
             """
             
-            params = [query.symbol, query.as_of.isoformat()]
+            params = [query.symbol]
             
             # Filter by data types
             if query.data_types:
@@ -373,7 +380,16 @@ class PITStore:
             cursor.execute(sql, params)
             rows = cursor.fetchall()
             
-            # Reconstruct ticks
+            # Reconstruct ticks with offset-safe UTC PIT filtering
+            as_of_utc = _to_utc(query.as_of)
+            matched_rows = []
+            for row in rows:
+                avail_dt = _to_utc(datetime.fromisoformat(row[5]))
+                if avail_dt <= as_of_utc:
+                    matched_rows.append((_to_utc(datetime.fromisoformat(row[2])), row))
+            matched_rows.sort(key=lambda item: item[0], reverse=True)
+            rows = [item[1] for item in matched_rows]
+
             ticks = []
             timestamps_list = []
             
@@ -383,17 +399,12 @@ class PITStore:
                  source_name, seq_no, quality_score, ts_hash,
                  data_hash) = row
                 
-                # Parse tick data
+                # Parse tick data including Quote/Trade/OrderBookUpdate payload
                 tick_dict = json.loads(data_json)
-                
-                # Reconstruct tick (simplified - would need full deserialization)
-                tick = TickData(
-                    tick_id=tick_dict.get("tick_id", tick_id),
-                    tick_type=TickType(tick_dict.get("tick_type", "QUOTE")),
-                    timestamp=datetime.fromisoformat(tick_dict["timestamp"]),
-                    exchange=tick_dict.get("exchange", ""),
-                    symbol=tick_dict.get("symbol", query.symbol),
-                    sequence_number=tick_dict.get("sequence_number", 0)
+                tick = TickData.from_dict(
+                    tick_dict,
+                    default_symbol=query.symbol,
+                    default_tick_id=tick_id,
                 )
                 
                 ticks.append(tick)
@@ -535,13 +546,16 @@ class PITStore:
                 if latest_avail is None or tavail > latest_avail:
                     latest_avail = tavail
                 tdict = json.loads(tdata)
-                snap_ticks.append(TickData(
-                    tick_id=tdict.get("tick_id", tid),
-                    tick_type=TickType(tdict.get("tick_type", ttype or "QUOTE")),
-                    timestamp=datetime.fromisoformat(tdict.get("timestamp", tevt)),
-                    exchange=tdict.get("exchange", ""),
-                    symbol=tdict.get("symbol", tsym or ""),
-                    sequence_number=int(tdict.get("sequence_number", tseq or 0)),
+                if "timestamp" not in tdict:
+                    tdict["timestamp"] = tevt
+                if "tick_type" not in tdict and ttype:
+                    tdict["tick_type"] = ttype
+                if "sequence_number" not in tdict and tseq is not None:
+                    tdict["sequence_number"] = tseq
+                snap_ticks.append(TickData.from_dict(
+                    tdict,
+                    default_symbol=tsym or "",
+                    default_tick_id=tid,
                 ))
             # P2: snapshot lineage comes from the stored ticks (latest
             # event/available stamps), never fabricated as query.as_of.
@@ -583,20 +597,25 @@ class PITStore:
                        timestamp_hash, data_hash, quality_score
                 FROM ticks
                 WHERE symbol = ?
-                AND event_time >= ? AND event_time <= ?
-                ORDER BY event_time
-            """, (symbol, start_time.isoformat(), end_time.isoformat()))
+            """, (symbol,))
             
-            rows = cursor.fetchall()
+            start_utc = _to_utc(start_time)
+            end_utc = _to_utc(end_time)
+            rows = []
+            for row in cursor.fetchall():
+                evt_utc = _to_utc(datetime.fromisoformat(row[1]))
+                if start_utc <= evt_utc <= end_utc:
+                    rows.append((evt_utc, row))
+            rows.sort(key=lambda item: item[0])
             
             return [
                 {
-                    "tick_id": row[0],
-                    "event_time": row[1],
-                    "available_timestamp": row[2],
-                    "timestamp_hash": row[3],
-                    "data_hash": row[4],
-                    "quality_score": row[5]
+                    "tick_id": row[1][0],
+                    "event_time": row[1][1],
+                    "available_timestamp": row[1][2],
+                    "timestamp_hash": row[1][3],
+                    "data_hash": row[1][4],
+                    "quality_score": row[1][5]
                 }
                 for row in rows
             ]

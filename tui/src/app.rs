@@ -686,6 +686,7 @@ impl App {
                 self.state.ui.kill_prompt_open = false;
                 // Rust-native in-memory circuit: instantly disable execution in Rust
                 self.state.risk.killswitch_halted = true;
+                self.state.risk.local_emergency_halt = true;
                 if self.bridge.is_none() {
                     self.state.risk.status = "HALTED".into();
                 } else {
@@ -1129,7 +1130,71 @@ mod tests {
         app.update(Action::ConfirmKillSwitch);
         assert!(!app.state.ui.kill_prompt_open);
         assert!(app.state.risk.killswitch_halted);
+        assert!(app.state.risk.local_emergency_halt);
         assert_eq!(app.state.risk.status, "HALTED");
+
+        // Stale pre-halt bridge snapshot (killswitch_halted=false) must NOT clear local halt
+        let mut stale_snap = crate::bridge::protocol::StateSnapshot::default();
+        stale_snap.risk.status = "SAFE".into();
+        stale_snap.risk.killswitch_halted = false;
+        app.state.apply_snapshot(stale_snap);
+        assert!(app.state.risk.killswitch_halted);
+        assert_eq!(app.state.risk.status, "HALTED");
+
+        // Once bridge confirms HALTED, subsequent unlock snapshot is honored
+        let mut halted_snap = crate::bridge::protocol::StateSnapshot::default();
+        halted_snap.risk.status = "HALTED".into();
+        halted_snap.risk.killswitch_halted = true;
+        app.state.apply_snapshot(halted_snap);
+        assert!(app.state.risk.killswitch_halted);
+        assert!(!app.state.risk.local_emergency_halt);
+
+        let mut unlocked_snap = crate::bridge::protocol::StateSnapshot::default();
+        unlocked_snap.risk.status = "SAFE".into();
+        unlocked_snap.risk.killswitch_halted = false;
+        app.state.apply_snapshot(unlocked_snap);
+        assert!(!app.state.risk.killswitch_halted);
+        assert_eq!(app.state.risk.status, "SAFE");
+    }
+
+    #[test]
+    fn test_snapshot_clears_stale_positions_orders_and_risk_values() {
+        let mut app = App::new(None);
+        let mut populated = crate::bridge::protocol::StateSnapshot::default();
+        populated.portfolio.positions.push(crate::bridge::protocol::PositionInfo {
+            symbol: "AAPL".into(),
+            quantity: 10.0,
+            avg_price: 150.0,
+            current_price: 155.0,
+            market_value: 1550.0,
+            unrealized_pnl: 50.0,
+            unrealized_pnl_pct: 3.33,
+        });
+        populated.orders.push(crate::bridge::protocol::OrderInfo {
+            id: "ORD-1".into(),
+            symbol: "AAPL".into(),
+            side: "BUY".into(),
+            qty: 10.0,
+            price: 150.0,
+            order_type: "LMT".into(),
+            status: "OPEN".into(),
+            timestamp: "00:00:00".into(),
+        });
+        populated.risk.var95_dollar = 1234.0;
+        populated.risk.market_beta = 1.25;
+        app.state.apply_snapshot(populated);
+        assert_eq!(app.state.portfolio.positions.len(), 1);
+        assert_eq!(app.state.orders.orders.len(), 1);
+        assert_eq!(app.state.risk.var95_dollar, 1234.0);
+        assert_eq!(app.state.risk.market_beta, 1.25);
+
+        // Authoritative empty/zero snapshot must clear old values
+        let empty = crate::bridge::protocol::StateSnapshot::default();
+        app.state.apply_snapshot(empty);
+        assert!(app.state.portfolio.positions.is_empty());
+        assert!(app.state.orders.orders.is_empty());
+        assert_eq!(app.state.risk.var95_dollar, 0.0);
+        assert_eq!(app.state.risk.market_beta, 0.0);
     }
 
     #[test]

@@ -451,12 +451,9 @@ class SafetyState:
                         "errors": [f"unauthorized_role:{_role}"], "actor": _actor}
         t0 = time.perf_counter()
         cancelled, errors = 0, []
-        for ad in adapters:
-            try:
-                r = ad.cancel_all()
-                cancelled += int(r.get("cancelled", 0) if isinstance(r, dict) else 0)
-            except Exception as exc:
-                errors.append(f"{getattr(ad, 'name', '?')}: {exc}")
+        # Fail-closed invariant: activate local kill switch and persist HALTED
+        # BEFORE any network hop (broker cancel_all) so orders are rejected in-memory
+        # immediately even if broker cancellation stalls or fails.
         try:
             self.kill.activate()
         except Exception as exc:
@@ -483,6 +480,12 @@ class SafetyState:
         persist_safety_mode("HALTED")
         if not self.kill.active:
             errors.append("kill verification FAILED: switch not active after freeze")
+        for ad in adapters:
+            try:
+                r = ad.cancel_all()
+                cancelled += int(r.get("cancelled", 0) if isinstance(r, dict) else 0)
+            except Exception as exc:
+                errors.append(f"{getattr(ad, 'name', '?')}: {exc}")
         ms = (time.perf_counter() - t0) * 1000
         receipt = {"layer1_cancelled": cancelled, "layer1_ms": round(ms, 1),
                    "layer2_flatten": "manual /flatten required (market orders need confirm)",
@@ -552,7 +555,7 @@ class SafetyState:
         # audit-logged and stay HALTED.
         import os as _os
         expected = _os.environ.get("DELTA_UNLOCK_TOKEN", "")
-        if token is not None or (self.require_auth and expected):
+        if token is not None or self.require_auth:
             if not token or not expected or not _tokens_match(token, expected):
                 try:
                     self.compliance.append("unlock_denied", {"actor": _scrub(actor)})

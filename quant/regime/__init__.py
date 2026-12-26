@@ -11,9 +11,13 @@ from .kalman_filter import KalmanFilter, KalmanParameters, KalmanState
 from .hmm_enhanced import EnhancedHMM, EnhancedHMMParameters, BayesianStatePosterior
 from .markov_switching import MarkovSwitching, MarkovSwitchingParameters
 from .bayesian_state import BayesianStateEstimator, BayesianStateParameters
+from .jump_model import StatisticalJumpModel
+from .changepoint import BOCPDResult, BayesianOnlineChangePointDetector
 from .regime_forecaster import RegimeForecaster, RegimeForecasterParameters
 
 __all__ = [
+    "BOCPDResult",
+    "BayesianOnlineChangePointDetector",
     "RegimeClassifier",
     "Regime",
     "RegimeType",
@@ -30,6 +34,7 @@ __all__ = [
     "MarkovSwitchingParameters",
     "BayesianStateEstimator",
     "BayesianStateParameters",
+    "StatisticalJumpModel",
     "RegimeForecaster",
     "RegimeForecasterParameters",
 ]

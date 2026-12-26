@@ -8,10 +8,10 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from finance_model.evaluation.global_forecasters import load_market_histories
-from finance_model.evaluation.neural_walk_forward import evaluate_series
+from finance_model.evaluation.neural_walk_forward import evaluate_series, harsh_evaluate_series
 
 
-def evaluate_dataset(dataset: Path, output: Path, *, instruments=None, **configuration) -> dict:
+def evaluate_dataset(dataset: Path, output: Path, *, instruments=None, harsh: bool = False, **configuration) -> dict:
     if output.exists():
         raise ValueError("Output exists; choose a fresh report path")
     groups, digest = load_market_histories(dataset)
@@ -46,7 +46,8 @@ def evaluate_dataset(dataset: Path, output: Path, *, instruments=None, **configu
                 report["excluded"][key] = entry.get("reason", "QUARANTINED")
                 continue
             print(f"Evaluating {key}: {len(rows)} observations", flush=True)
-            result = evaluate_series([r["close"] for r in rows], **configuration)
+            eval_fn = harsh_evaluate_series if harsh else evaluate_series
+            result = eval_fn([r["close"] for r in rows], **configuration)
             result["coverage"] = {"observations": len(rows), "first": rows[0]["event_time"],
                                   "last": rows[-1]["event_time"], "currency": rows[0]["currency"]}
             for fold in result["folds"]:
@@ -80,10 +81,11 @@ def main():
     parser.add_argument("--epochs", type=int, default=12)
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--device", choices=("cpu", "cuda", "auto"), default="cpu")
+    parser.add_argument("--harsh", action="store_true", help="Run purged harsh walk-forward with LR tuning, fine-tuning, neural ensemble, and StudentTHMM breakdown")
     args = parser.parse_args()
     report = evaluate_dataset(args.dataset, args.output, instruments=args.instrument,
-                              folds=args.folds, lookback=args.lookback, gap=args.gap,
-                              epochs=args.epochs, seed=args.seed, device=args.device)
+                              harsh=args.harsh, folds=args.folds, lookback=args.lookback,
+                              gap=args.gap, epochs=args.epochs, seed=args.seed, device=args.device)
     print(json.dumps({"status": report["status"], "output": str(args.output),
                       "instruments": len(report["instruments"])}, indent=2))
 

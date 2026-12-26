@@ -11,6 +11,11 @@ from .financial_reasoner import (
     TextVerificationReport,
     FinancialReasoningResult,
 )
+from .unified_engine import (
+    VALID_MODES,
+    UnifiedFinancialEngine,
+    UnifiedFinancialReport,
+)
 
 __all__ = [
     "FinanceAnalysisPolicy",
@@ -22,4 +27,7 @@ __all__ = [
     "MathVerificationResult",
     "TextVerificationReport",
     "FinancialReasoningResult",
+    "VALID_MODES",
+    "UnifiedFinancialEngine",
+    "UnifiedFinancialReport",
 ]

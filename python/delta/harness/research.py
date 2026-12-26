@@ -194,9 +194,63 @@ def run_parallel_alpha_sweep(
     return scores
 
 
+def run_harsh_neural_and_regime_harness(
+    closes: np.ndarray,
+    *,
+    folds: int = 3,
+    lookback: int = 20,
+    gap: int = 5,
+    epochs: int = 12,
+    jump_penalty: float = 25.0,
+    seed: int = 7,
+    device: str = "cpu",
+) -> dict:
+    """Unified harsh research harness: StudentTHMM + StatisticalJumpModel + MertonJumpDiffusion + harsh neural WF."""
+    from finance_model.evaluation.neural_walk_forward import harsh_evaluate_series
+    from world_model.probabilistic_world import (
+        MarkovSwitchingModel,
+        MertonJumpDiffusion,
+        StatisticalJumpModel,
+        StudentTHMM,
+    )
+
+    arr = np.asarray(closes, dtype=np.float64)
+    rets = np.diff(np.log(arr)).tolist()
+    split = int(len(rets) * 0.7)
+    train_r, test_r = rets[:split], rets[split:]
+
+    gauss_hmm = MarkovSwitchingModel(n_states=3, seed=seed).fit(train_r, iters=15)
+    t_hmm = StudentTHMM(n_states=3, df=5.0, seed=seed).fit(train_r, iters=20)
+    sjm = StatisticalJumpModel(n_states=3, jump_penalty=jump_penalty).fit(train_r, iters=15)
+    mjd = MertonJumpDiffusion().fit(train_r, iters=20)
+
+    gauss_belief = gauss_hmm.filter(train_r)[-1]
+    t_belief = t_hmm.filter(train_r)[-1]
+    sjm_labels = sjm.predict_online(test_r)
+    sjm_jumps = sum(1 for i in range(1, len(sjm_labels)) if sjm_labels[i] != sjm_labels[i - 1])
+
+    neural_report = harsh_evaluate_series(
+        arr, folds=folds, lookback=lookback, gap=gap, epochs=epochs, seed=seed, device=device
+    )
+
+    return {
+        "regime_and_jump_models": {
+            "gaussian_hmm_oos_ll": round(gauss_hmm.log_likelihood(test_r, initial_belief=gauss_belief), 4),
+            "student_t_hmm_oos_ll": round(t_hmm.log_likelihood(test_r, initial_belief=t_belief), 4),
+            "merton_jump_diffusion_oos_ll": round(mjd.log_likelihood(test_r), 4),
+            "merton_jump_intensity": round(mjd.jump_intensity, 4),
+            "statistical_jump_model_test_jumps": sjm_jumps,
+            "statistical_jump_model_test_bars": len(sjm_labels),
+        },
+        "neural_walk_forward": neural_report,
+        "execution_eligible": False,
+    }
+
+
 __all__ = [
     "AlphaCandidateScore",
     "WalkForwardConfig",
     "deflated_sharpe_ratio",
+    "run_harsh_neural_and_regime_harness",
     "run_parallel_alpha_sweep",
 ]

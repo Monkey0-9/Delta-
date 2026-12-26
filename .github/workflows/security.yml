@@ -55,11 +55,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install cargo-audit --version 0.22.2 --locked
-      # Audit both lockfiles: workspace root (rust/ python extension via
-      # rust/Cargo.toml) and tui/Cargo.toml. -f takes the lockfile because
-      # cargo-audit has no --manifest-path flag (0.21.0 errored on it).
+      # tui/Cargo.toml and all native crates share the root workspace lockfile.
+      # Audit the dependencies Cargo actually resolves; no stale member lockfile.
       - run: cargo audit -f Cargo.lock
-      - run: cargo audit -f tui/Cargo.lock
   pip-audit:
     runs-on: ubuntu-latest
     steps:

@@ -99,6 +99,7 @@ def main():
     parser.add_argument("--early-stopping-patience", type=int, default=3,
                         help="Stop after this many epochs without validation loss improvement")
     parser.add_argument("--seed", type=int, default=20261007)
+    parser.add_argument("--revision", default=None, help="Pinned 40-character Hugging Face model commit SHA")
     parser.add_argument("--local-files-only", action="store_true")
     parser.add_argument("--prepare-only", action="store_true")
     args = parser.parse_args()
@@ -136,6 +137,7 @@ def main():
                 test_dataset=Dataset.from_list(splits["test"]), seed=args.seed,
                 local_files_only=args.local_files_only,
                 early_stopping_patience=args.early_stopping_patience,
+                revision=args.revision,
             )
             from finance_model.ncm.benchmarking import NCMBenchmarkSuite
             report["ncm_smoke_benchmark"] = NCMBenchmarkSuite().run_benchmark(20).model_dump()

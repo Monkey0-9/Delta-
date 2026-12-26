@@ -265,6 +265,10 @@ pub struct RiskState {
     pub net_limit: f64,
     pub killswitch_armed: bool,
     pub killswitch_halted: bool,
+    /// Latches true when the user triggers an emergency halt locally so an
+    /// in-flight/stale bridge snapshot cannot clear `killswitch_halted`
+    /// before the bridge has confirmed the HALTED state.
+    pub local_emergency_halt: bool,
     pub var95_dollar: f64,
     pub var99_dollar: f64,
     pub cvar_dollar: f64,
@@ -292,6 +296,7 @@ impl Default for RiskState {
             net_limit: 0.0,
             killswitch_armed: false,
             killswitch_halted: false,
+            local_emergency_halt: false,
             var95_dollar: 0.0,
             var99_dollar: 0.0,
             cvar_dollar: 0.0,
@@ -545,12 +550,25 @@ impl ApplicationState {
         self.portfolio.leverage = snapshot.portfolio.leverage;
         self.portfolio.status = snapshot.portfolio.status;
         self.portfolio.status_reason = snapshot.portfolio.status_reason;
-        if !snapshot.portfolio.positions.is_empty() {
-            self.portfolio.positions = snapshot.portfolio.positions;
-        }
+        self.portfolio.positions = snapshot.portfolio.positions;
 
         // Risk
-        self.risk.status = snapshot.risk.status;
+        let stale_pre_halt_snapshot =
+            self.risk.local_emergency_halt && !snapshot.risk.killswitch_halted;
+        if snapshot.risk.killswitch_halted {
+            // Bridge has caught up and confirmed HALTED; release the local latch
+            // so a future authoritative unlock can transition back to SAFE.
+            self.risk.local_emergency_halt = false;
+        }
+        if stale_pre_halt_snapshot {
+            self.risk.status = "HALTED".into();
+            self.risk.killswitch_halted = true;
+            self.risk.killswitch_armed = false;
+        } else {
+            self.risk.status = snapshot.risk.status;
+            self.risk.killswitch_armed = snapshot.risk.killswitch_armed;
+            self.risk.killswitch_halted = snapshot.risk.killswitch_halted;
+        }
         self.risk.status_reason = snapshot.risk.status_reason;
         self.risk.provenance = snapshot.risk.provenance;
         self.risk.var95 = snapshot.risk.var95;
@@ -560,38 +578,18 @@ impl ApplicationState {
         self.risk.leverage = snapshot.risk.leverage;
         self.risk.gross_limit = snapshot.risk.gross_limit;
         self.risk.net_limit = snapshot.risk.net_limit;
-        self.risk.killswitch_armed = snapshot.risk.killswitch_armed;
-        self.risk.killswitch_halted = snapshot.risk.killswitch_halted;
-        if snapshot.risk.var95_dollar > 0.0 {
-            self.risk.var95_dollar = snapshot.risk.var95_dollar;
-        }
-        if snapshot.risk.var99_dollar > 0.0 {
-            self.risk.var99_dollar = snapshot.risk.var99_dollar;
-        }
-        if snapshot.risk.cvar_dollar > 0.0 {
-            self.risk.cvar_dollar = snapshot.risk.cvar_dollar;
-        }
-        if snapshot.risk.market_beta != 0.0 {
-            self.risk.market_beta = snapshot.risk.market_beta;
-        }
+        self.risk.var95_dollar = snapshot.risk.var95_dollar;
+        self.risk.var99_dollar = snapshot.risk.var99_dollar;
+        self.risk.cvar_dollar = snapshot.risk.cvar_dollar;
+        self.risk.market_beta = snapshot.risk.market_beta;
         self.risk.concentration_pct = snapshot.risk.concentration_pct;
-        if snapshot.risk.rate_shock_impact != 0.0 {
-            self.risk.rate_shock_impact = snapshot.risk.rate_shock_impact;
-        }
-        if snapshot.risk.oil_shock_impact != 0.0 {
-            self.risk.oil_shock_impact = snapshot.risk.oil_shock_impact;
-        }
-        if !snapshot.risk.alerts.is_empty() {
-            self.risk.alerts = snapshot.risk.alerts;
-        }
+        self.risk.rate_shock_impact = snapshot.risk.rate_shock_impact;
+        self.risk.oil_shock_impact = snapshot.risk.oil_shock_impact;
+        self.risk.alerts = snapshot.risk.alerts;
 
         // Orders & Execution
-        if !snapshot.orders.is_empty() {
-            self.orders.orders = snapshot.orders;
-        }
-        if !snapshot.execution.is_empty() {
-            self.execution.algorithms = snapshot.execution;
-        }
+        self.orders.orders = snapshot.orders;
+        self.execution.algorithms = snapshot.execution;
 
         // Models & Agents
         self.model.active_model = snapshot.models.active_model;

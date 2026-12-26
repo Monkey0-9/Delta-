@@ -10,6 +10,7 @@ WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY rust/ ./rust/
 COPY tui/ ./tui/
+COPY core_rs/ ./core_rs/
 
 # Compile delta_native (cdylib) and delta-tui in release mode
 RUN cargo build --release --workspace
@@ -70,6 +71,10 @@ COPY security/ /app/security/
 COPY simulation/ /app/simulation/
 COPY learning/ /app/learning/
 COPY market_data/ /app/market_data/
+COPY models/ /app/models/
+COPY trading/ /app/trading/
+COPY python/ /app/python/
+COPY delta_compat.py /app/delta_compat.py
 COPY config.yaml /app/config.yaml
 
 # Install package in environment

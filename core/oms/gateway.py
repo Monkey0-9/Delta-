@@ -29,7 +29,7 @@ import queue
 import time
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 import json
 from pathlib import Path
 import sqlite3
@@ -748,8 +748,13 @@ class OrderGateway:
                 "submitted_ts": ts.isoformat(),
                 "risk_decision_id": decision.risk_decision_id,
             }
+            if current_position is not None:
+                signed_qty = submitted.quantity if submitted.side.value == "buy" else -submitted.quantity
+                exposure_delta_qty = max(Decimal("0"), abs(current_position + signed_qty) - abs(current_position))
+            else:
+                exposure_delta_qty = submitted.quantity
             reserve_amt = (
-                submitted.quantity * ref_price
+                exposure_delta_qty * ref_price
                 if ref_price is not None and ref_price > 0
                 else Decimal("0")
             )
@@ -834,32 +839,60 @@ class OrderGateway:
             ack_status_str = str(ack.get("status", "")).strip().lower()
             raw_filled = ack.get("filled_qty", ack.get("filled"))
             if ack_status_str in ("filled", "partially_filled", "partial"):
+                malformed_fill = False
+                fill_amt = Decimal("0")
                 if raw_filled is not None and str(raw_filled).strip() != "":
-                    fill_amt = Decimal(str(raw_filled))
+                    try:
+                        fill_amt = Decimal(str(raw_filled))
+                    except (InvalidOperation, ValueError, TypeError):
+                        malformed_fill = True
                 elif ack_status_str == "filled":
                     fill_amt = acked.remaining_quantity
                 else:
-                    fill_amt = Decimal("0")
-                if fill_amt > Decimal("0") and fill_amt <= acked.remaining_quantity:
-                    filled_order = acked.record_fill(fill_amt, timestamp=ts)
-                    intent_meta["filled_quantity"] = str(filled_order.filled_quantity)
-                    if filled_order.status == OrderStatus.FILLED:
-                        new_res = Decimal("0")
-                    elif ref_price is not None and ref_price > 0:
-                        new_res = max(Decimal("0"), filled_order.remaining_quantity) * ref_price
-                    else:
-                        new_res = reserve_amt
-                    self._save_intent(filled_order, intent_meta, new_res, ts)
-                    if new_res <= 0:
-                        self._reserved_by_key.pop(order.idempotency_key, None)
-                    else:
-                        self._reserved_by_key[order.idempotency_key] = new_res
-                        self._open_orders[order.idempotency_key] = filled_order
+                    malformed_fill = True
+
+                if (
+                    malformed_fill
+                    or not fill_amt.is_finite()
+                    or fill_amt <= Decimal("0")
+                    or fill_amt > acked.remaining_quantity
+                ):
+                    unknown = submitted.transition(OrderStatus.UNKNOWN, timestamp=ts)
+                    self._save_intent(unknown, intent_meta, reserve_amt, ts)
+                    self._pending_reconciliation[order.idempotency_key] = unknown
                     entry["broker_ack"] = ack
                     entry["submitted"] = True
+                    entry["reconciliation_required"] = True
+                    entry["reasons"] = ["broker_ack_malformed_fill"]
                     self.audit_log.append(entry)
-                    return GatewayDecision(True, filled_order, (), decision.risk_decision_id,
-                                           entry, submitted=True)
+                    return GatewayDecision(
+                        False,
+                        unknown,
+                        ("broker_ack_malformed_fill",),
+                        decision.risk_decision_id,
+                        entry,
+                        submitted=True,
+                    )
+
+                filled_order = acked.record_fill(fill_amt, timestamp=ts)
+                intent_meta["filled_quantity"] = str(filled_order.filled_quantity)
+                if filled_order.status == OrderStatus.FILLED:
+                    new_res = Decimal("0")
+                elif ref_price is not None and ref_price > 0:
+                    new_res = max(Decimal("0"), filled_order.remaining_quantity) * ref_price
+                else:
+                    new_res = reserve_amt
+                self._save_intent(filled_order, intent_meta, new_res, ts)
+                if new_res <= 0:
+                    self._reserved_by_key.pop(order.idempotency_key, None)
+                else:
+                    self._reserved_by_key[order.idempotency_key] = new_res
+                    self._open_orders[order.idempotency_key] = filled_order
+                entry["broker_ack"] = ack
+                entry["submitted"] = True
+                self.audit_log.append(entry)
+                return GatewayDecision(True, filled_order, (), decision.risk_decision_id,
+                                       entry, submitted=True)
             self._save_intent(acked, intent_meta, reserve_amt, ts)
             self._open_orders[order.idempotency_key] = acked
             entry["broker_ack"] = ack
