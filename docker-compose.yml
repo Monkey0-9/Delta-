@@ -11,7 +11,7 @@ services:
       - "127.0.0.1:8765:8765"
       - "127.0.0.1:9108:9108"
     environment:
-      - DELTA_UNLOCK_TOKEN=${DELTA_UNLOCK_TOKEN:-CHANGE_ME_IN_PRODUCTION}
+      - DELTA_UNLOCK_TOKEN=${DELTA_UNLOCK_TOKEN:?DELTA_UNLOCK_TOKEN must be set}
       - DELTA_VAULT_PASS=${DELTA_VAULT_PASS:-}
       - DELTA_REQUIRE_RPC_AUTH=1
       - OPENBLAS_NUM_THREADS=1
@@ -29,7 +29,7 @@ services:
     depends_on:
       - delta-bridge
     environment:
-      - DELTA_UNLOCK_TOKEN=${DELTA_UNLOCK_TOKEN:-CHANGE_ME_IN_PRODUCTION}
+      - DELTA_UNLOCK_TOKEN=${DELTA_UNLOCK_TOKEN:?DELTA_UNLOCK_TOKEN must be set}
       - OPENBLAS_NUM_THREADS=1
       - OMP_NUM_THREADS=1
     volumes:
