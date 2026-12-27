@@ -225,8 +225,10 @@ class _DeltaQFModule(nn.Module):
         ret_mean = self.head_ret(moe_h)
         rank_score = torch.sigmoid(self.head_rank(moe_h))
         vol_pred = F.softplus(self.head_vol(moe_h)) + 1e-4
-        dir_prob = torch.sigmoid(self.head_dir(moe_h))
-        tail_prob = torch.sigmoid(self.head_tail(moe_h))
+        dir_logits = self.head_dir(moe_h)
+        tail_logits = self.head_tail(moe_h)
+        dir_prob = torch.sigmoid(dir_logits)
+        tail_prob = torch.sigmoid(tail_logits)
         uncertainty = vol_pred + epistemic_std
 
         # Monotone quantiles (B, A, H, Q): q_0 + positive softplus increments
@@ -247,7 +249,9 @@ class _DeltaQFModule(nn.Module):
             "rank_score": rank_score,
             "vol_pred": vol_pred,
             "direction_prob": dir_prob,
+            "direction_logits": dir_logits,
             "tail_prob": tail_prob,
+            "tail_logits": tail_logits,
             "uncertainty": uncertainty,
             "expert_weights": gate_weights,
         }
@@ -283,20 +287,30 @@ class DeltaQFForecaster:
         rs = max(self.ret_scale_, 1e-5)
         vs = max(self.vol_scale_, 1e-5)
 
-        l_ret = F.smooth_l1_loss(out["return_mean"] / rs, y_ret / rs, beta=1.0)
-        l_rank = F.mse_loss(out["rank_score"], y_rank)
-        l_vol = F.smooth_l1_loss(out["vol_pred"] / vs, y_vol / vs, beta=1.0)
-        tail_target = (y_ret < self.tail_threshold_).float()
-        l_tail = F.binary_cross_entropy_with_logits(
-            torch.logit(out["tail_prob"].clamp(1e-5, 1.0 - 1e-5)), tail_target
+        y_ret_f = y_ret.float()
+        y_rank_f = y_rank.float()
+        y_vol_f = y_vol.float()
+
+        l_ret = F.smooth_l1_loss(out["return_mean"].float() / rs, y_ret_f / rs, beta=1.0)
+        l_rank = F.mse_loss(out["rank_score"].float(), y_rank_f)
+        l_vol = F.smooth_l1_loss(out["vol_pred"].float() / vs, y_vol_f / vs, beta=1.0)
+        tail_target = (y_ret_f < self.tail_threshold_).float()
+        tail_logits = (
+            out["tail_logits"].float()
+            if "tail_logits" in out
+            else torch.logit(out["tail_prob"].float().clamp(1e-5, 1.0 - 1e-5))
         )
-        dir_target = (y_ret > 0.0).float()
-        l_cal = F.binary_cross_entropy_with_logits(
-            torch.logit(out["direction_prob"].clamp(1e-5, 1.0 - 1e-5)), dir_target
+        l_tail = F.binary_cross_entropy_with_logits(tail_logits, tail_target)
+        dir_target = (y_ret_f > 0.0).float()
+        dir_logits = (
+            out["direction_logits"].float()
+            if "direction_logits" in out
+            else torch.logit(out["direction_prob"].float().clamp(1e-5, 1.0 - 1e-5))
         )
+        l_cal = F.binary_cross_entropy_with_logits(dir_logits, dir_target)
         # Pinball loss over monotone quantiles
-        q_levels = torch.tensor(cfg.quantiles, device=y_ret.device, dtype=y_ret.dtype).view(1, 1, 1, -1)
-        q_err = (y_ret.unsqueeze(-1) - out["quantiles"]) / rs
+        q_levels = torch.tensor(cfg.quantiles, device=y_ret.device, dtype=torch.float32).view(1, 1, 1, -1)
+        q_err = (y_ret_f.unsqueeze(-1) - out["quantiles"].float()) / rs
         l_quant = torch.maximum(q_levels * q_err, (q_levels - 1.0) * q_err).mean()
 
         return (
@@ -401,12 +415,16 @@ class DeltaQFForecaster:
                 opt.zero_grad(set_to_none=True)
                 with torch.amp.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
                     out = self.module(x_tr_t[idx], r_tr_t[idx])
-                    loss = self._compute_loss(out, yr_tr_t[idx], yk_tr_t[idx], yv_tr_t[idx])
+                loss = self._compute_loss(out, yr_tr_t[idx], yk_tr_t[idx], yv_tr_t[idx])
                 if not torch.isfinite(loss):
                     raise ValueError("Non-finite DELTA-QF training loss")
                 scaler.scale(loss).backward()
                 scaler.unscale_(opt)
-                torch.nn.utils.clip_grad_norm_(self.module.parameters(), 1.0, error_if_nonfinite=True)
+                # Under FP16 AMP, GradScaler expects occasional inf/nan overflows and skips
+                # the optimizer step + reduces the scale in scaler.step/update.
+                torch.nn.utils.clip_grad_norm_(
+                    self.module.parameters(), 1.0, error_if_nonfinite=not amp_enabled
+                )
                 scaler.step(opt)
                 scaler.update()
                 tot_loss += float(loss.item()) * len(idx)
@@ -416,7 +434,7 @@ class DeltaQFForecaster:
             with torch.inference_mode():
                 with torch.amp.autocast("cuda", dtype=torch.float16, enabled=amp_enabled):
                     val_out = self.module(x_va_t, r_va_t)
-                    val_loss = float(self._compute_loss(val_out, yr_va_t, yk_va_t, yv_va_t).item())
+                val_loss = float(self._compute_loss(val_out, yr_va_t, yk_va_t, yv_va_t).item())
             if not math.isfinite(val_loss):
                 raise ValueError("Non-finite DELTA-QF validation loss")
             self.history_.append({"epoch": ep + 1, "train_loss": tot_loss / len(x_tr_t), "val_loss": val_loss})
@@ -472,7 +490,11 @@ class DeltaQFForecaster:
                 torch.tensor(x_norm, dtype=torch.float32),
                 torch.tensor(reg_vec, dtype=torch.float32),
             )
-        return {k: v.cpu().numpy() for k, v in out.items()}
+        return {
+            k: v.cpu().numpy()
+            for k, v in out.items()
+            if k not in ("direction_logits", "tail_logits")
+        }
 
     def save_checkpoint(self, path: str | Path) -> Path:
         """Persist versioned research checkpoint with SHA-256 weight integrity."""

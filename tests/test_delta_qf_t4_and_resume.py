@@ -59,10 +59,41 @@ def test_delta_qf_monotone_quantiles_and_manifest_checked_resume(tmp_path):
         )
 
     out = m_re.predict(x_tr[:4], r_tr[:4])
+    assert "direction_logits" not in out
+    assert "tail_logits" not in out
     qs = out["quantiles"]
     assert qs.shape == (4, 3, 3, 3)
     assert np.all(qs[:, :, :, 0] <= qs[:, :, :, 1] + 1e-6)
     assert np.all(qs[:, :, :, 1] <= qs[:, :, :, 2] + 1e-6)
+
+
+def test_delta_qf_fp16_loss_and_gradients_stay_finite():
+    import torch
+
+    cfg = DeltaQFConfig(
+        n_features=12, n_horizons=3, regime_dim=8, lookback=12,
+        d_model=16, temporal_layers=2, n_heads=4, epochs=1, batch_size=4, seed=7,
+    )
+    model = DeltaQFForecaster(cfg)
+    # Force large logits so sigmoid() saturates to 1.0 in float16; loss & grads must stay finite.
+    with torch.no_grad():
+        model.module.head_tail.bias.fill_(20.0)
+        model.module.head_dir.bias.fill_(20.0)
+
+    x = torch.randn(4, 3, 12, 12, dtype=torch.float32)
+    r = torch.rand(4, 8, dtype=torch.float32)
+    yr = torch.randn(4, 3, 3, dtype=torch.float32) * 0.01
+    yk = torch.rand(4, 3, 3, dtype=torch.float32)
+    yv = torch.rand(4, 3, 3, dtype=torch.float32) * 0.02 + 0.005
+
+    out = model.module(x, r)
+    out_fp16 = {k: v.half() for k, v in out.items()}
+    loss = model._compute_loss(out_fp16, yr, yk, yv)
+    assert torch.isfinite(loss)
+    loss.backward()
+    for p in model.module.parameters():
+        if p.grad is not None:
+            assert torch.isfinite(p.grad).all()
 
 
 def test_train_delta_qf_t4_cli_and_colab_notebook(tmp_path):
