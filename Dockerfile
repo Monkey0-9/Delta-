@@ -73,6 +73,8 @@ COPY learning/ /app/learning/
 COPY market_data/ /app/market_data/
 COPY models/ /app/models/
 COPY trading/ /app/trading/
+COPY broker/ /app/broker/
+COPY delta_omega/ /app/delta_omega/
 COPY python/ /app/python/
 COPY delta_compat.py /app/delta_compat.py
 COPY config.yaml /app/config.yaml

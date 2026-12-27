@@ -1,6 +1,7 @@
 package delta.execution;
 
 import java.io.*;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
@@ -25,8 +26,8 @@ public final class DeltaJavaGatewayServer {
     }
 
     public void start() throws IOException {
-        serverSocket = new ServerSocket(port);
-        System.out.println("[DELTA-JAVA-GATEWAY] Listening on port " + port + " (Disruptor 16k slots initialized)");
+        serverSocket = new ServerSocket(port, 50, InetAddress.getLoopbackAddress());
+        System.out.println("[DELTA-JAVA-GATEWAY] Listening on 127.0.0.1:" + port + " (Disruptor 16k slots initialized)");
 
         Thread.startVirtualThread(() -> {
             while (running) {
