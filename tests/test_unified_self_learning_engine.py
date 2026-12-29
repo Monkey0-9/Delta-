@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from dataclasses import replace
 import math
 import numpy as np
 import pytest
@@ -11,6 +12,8 @@ from data.news.trust import NewsItem
 from finance_model.authority import AuthorityRefused
 from finance_model.unified_engine import VALID_MODES, UnifiedFinancialEngine
 from learning.self_learning import SelfLearningLayer
+from ai.gateway import CanonicalGateway
+from ai.registry import ModelRecord, ModelRegistry
 
 
 def _synthetic_prices(n: int = 120, seed: int = 7) -> np.ndarray:
@@ -49,13 +52,28 @@ def test_self_learning_layer_reweights_accurate_model_and_persists_ledger(tmp_pa
     assert ledger_db.exists()
 
 
-def test_unified_engine_all_modes_and_online_learning(tmp_path):
+def test_unified_engine_all_modes_and_online_learning(tmp_path, monkeypatch):
     closes = _synthetic_prices(100, seed=42)
+    registry = ModelRegistry()
+    registry.register(ModelRecord("test-reviewer", verified=True,
+                                  capabilities=frozenset({"structured_output"})))
+    calls = []
+    def provider(model, request):
+        import json
+        evidence = json.loads(request.messages[-1]["content"])
+        assert len(evidence["forecast"]["predictions"]) == 5
+        assert evidence["ncm"]["active_regimes"]
+        assert evidence["news"]["provenance"] == "POINT_IN_TIME_AUDITED"
+        calls.append(request.role)
+        return {"structured_output": {"assessment": "RESEARCH_ONLY",
+                "evidence_ids": ["forecast", "ncm", "news"],
+                "required_checks": ["walk_forward", "transaction_costs"]}}
     eng = UnifiedFinancialEngine(
         lookback=12,
         epochs=3,
         seed=7,
         outcome_ledger_path=tmp_path / "unified_outcomes.db",
+        llm_gateway=CanonicalGateway(registry, provider),
     )
     fit_info = eng.fit(closes[:85])
     assert set(fit_info["neural_validation_mses"]) == {"lstm", "transformer", "tcn", "nlinear", "gru_attn"}
@@ -90,7 +108,7 @@ def test_unified_engine_all_modes_and_online_learning(tmp_path):
             "AAPL",
             closes[:86],
             mode=mode,
-            news=news,
+            news=[replace(item, retrieved_at=t_decision) for item in news],
             macro_context="Rate cut expected with earnings beat and strong demand",
             metrics={"vix": 18.0, "pe_ratio": 28.0, "yield_curve_10y_2y": 0.4},
             as_of=t_decision,
@@ -101,6 +119,19 @@ def test_unified_engine_all_modes_and_online_learning(tmp_path):
         assert rep.news_sentiment is not None
         assert rep.ncm_conditioning is not None
         assert rep.reasoning_thesis
+        assert all(r["status"] == "RESEARCH_ONLY" for r in rep.llm_reviews.values())
+    assert len(calls) == len(VALID_MODES) * 5
+    # A high modelled jump probability must never manufacture a VIX observation.
+    monkeypatch.setattr(eng.jump_diffusion, "jump_probability", lambda _: 0.9)
+    original_conditioning = eng.ncm.generate_llm_conditioning
+    def check_metrics(request):
+        assert "vix" not in request.quant_metrics
+        return original_conditioning(request)
+    monkeypatch.setattr(eng.ncm, "generate_llm_conditioning", check_metrics)
+    report = eng.analyze("AAPL", closes[:86],
+                         news=[replace(item, retrieved_at=t_decision) for item in news],
+                         as_of=t_decision)
+    assert report.jump_risk["elevated_tail_risk"]
 
 
 def test_unified_engine_enforces_pit_and_order_refusal():

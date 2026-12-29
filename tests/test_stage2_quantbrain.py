@@ -83,7 +83,6 @@ def test_news_novelty_materiality_real():
 
 
 def test_regime_facade_probs_and_override():
-    import pandas as pd
     from quant.regime.facade import RegimeDetector
     idx = pd.date_range("2026-01-01", periods=80, freq="D", tz="UTC")
     close = pd.Series([100 * (1.001 ** i) for i in range(80)], index=idx)

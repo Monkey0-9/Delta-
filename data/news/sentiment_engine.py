@@ -4,7 +4,7 @@ Implements temporal integrity, source credibility stratification, half-life
 decay, and epistemic dispersion detection for alternative text data.
 
 Non-Negotiable Temporal Rule:
-usable_news <= decision_timestamp (t_published <= t_decision).
+published_at <= retrieved_at <= decision_timestamp.
 Any future-dated or lookahead news raises LookaheadBiasError.
 """
 from __future__ import annotations
@@ -145,23 +145,24 @@ class NewsSentimentEngine:
         scored: List[ScoredNewsArticle] = []
         quarantined_count = 0
 
-        # Ensure decision_timestamp is timezone-aware UTC
-        if decision_timestamp.tzinfo is None:
-            decision_timestamp = decision_timestamp.replace(tzinfo=timezone.utc)
+        if decision_timestamp.tzinfo is None or decision_timestamp.utcoffset() is None:
+            raise LookaheadBiasError("decision_timestamp must be timezone-aware")
 
         valid_polarities: List[float] = []
         valid_weights: List[float] = []
 
         for item in articles:
             pub_time = item.published_at
-            if pub_time.tzinfo is None:
-                pub_time = pub_time.replace(tzinfo=timezone.utc)
+            retrieved_time = item.retrieved_at
+            if any(t.tzinfo is None or t.utcoffset() is None for t in (pub_time, retrieved_time)):
+                raise LookaheadBiasError("news timestamps must be timezone-aware")
 
             # 1. Temporal Integrity Audit: Point-in-time enforcement
-            if pub_time > decision_timestamp:
+            if not pub_time <= retrieved_time <= decision_timestamp:
                 raise LookaheadBiasError(
-                    f"Lookahead violation for {symbol}: published_at ({pub_time.isoformat()}) "
-                    f"> decision_timestamp ({decision_timestamp.isoformat()})"
+                    f"Lookahead violation for {symbol}: require published_at <= retrieved_at "
+                    f"<= decision_timestamp; got {pub_time.isoformat()}, "
+                    f"{retrieved_time.isoformat()}, {decision_timestamp.isoformat()}"
                 )
 
             # 2. Prompt injection / Quarantine check

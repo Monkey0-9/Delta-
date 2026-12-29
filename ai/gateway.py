@@ -97,6 +97,10 @@ class CanonicalGateway:
                     f"pinned {pinned!r} lacks capabilities {sorted(missing)}")
             if request.high_risk and not rec.verified:
                 raise ModelUnavailable(f"pinned {pinned!r} unverified for high-risk role")
+            if (rec.max_context < request.context_needed
+                    or rec.latency_ms_p50 > request.latency_budget_ms
+                    or rec.cost_per_1k > request.cost_budget):
+                raise ModelUnavailable(f"pinned {pinned!r} exceeds request budgets")
         else:
             try:
                 rec = self._registry.route(
@@ -119,6 +123,10 @@ class CanonicalGateway:
         except Exception as exc:
             raise ModelUnavailable(f"provider {rec.model_id!r} failed: {exc}") from exc
         dt_ms = (time.perf_counter_ns() - start) / 1e6
+        if dt_ms > request.timeout_ms:
+            raise ModelUnavailable("provider response exceeded request timeout")
+        if raw.get("errors"):
+            raise ModelUnavailable("provider reported generation errors")
         structured = raw.get("structured_output")
         if request.response_schema:
             ok, msg = _validate_structured(structured, request.response_schema)

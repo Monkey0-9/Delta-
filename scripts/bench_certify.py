@@ -24,6 +24,7 @@ import platform
 import sys
 import time
 from decimal import Decimal
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from uuid import uuid4
 
@@ -68,18 +69,33 @@ def _unavailable_kernel(name: str) -> dict:
 
 def bench_firewall(n: int = 2000) -> dict:
     from risk.firewall.firewall import RiskFirewall
-    from risk.pre_trade.validation import TradeIntent
+    from risk.pre_trade.validation import TradeIntent, RiskVerdict
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValueError("n must be a positive integer")
     fw = RiskFirewall()
     lat: list[float] = []
-    for _ in range(n):
+    approved = 0
+    start = datetime.now(timezone.utc)
+    price, zero, equity = Decimal("100"), Decimal("0"), Decimal("100000")
+    for i in range(n):
         intent = TradeIntent(order_id=uuid4(), instrument_id=uuid4(),
-                             side="buy", quantity=Decimal("10"))
+                             side="buy", quantity=Decimal("10"),
+                             idempotency_key=f"BENCH-{i}", authorized=True,
+                             price_source="paper")
+        # Explicit paper fixture, isolated in logical time to measure a complete
+        # approval path without intentionally tripping the message-rate gate.
+        now = start + timedelta(seconds=2 * i)
         t0 = time.perf_counter()
-        fw.check(intent, ref_price=Decimal("100"))
+        decision = fw.check(intent, ref_price=price, current_position=zero,
+                            data_age_s=0.0, now=now, portfolio_gross=zero,
+                            portfolio_equity=equity, portfolio_var=zero)
         lat.append((time.perf_counter() - t0) * 1e6)
+        approved += decision.verdict == RiskVerdict.APPROVE
     d = _dist(lat)
+    d["approved"] = approved
+    d["workload"] = "PAPER_FIXTURE complete approval checks; logical arrivals spaced 2s; memory-only idempotency"
     d["target_us"] = FIREWALL_TARGET_US
-    d["verdict"] = "PASS" if d["p99_us"] <= FIREWALL_TARGET_US else "FAIL"
+    d["verdict"] = "PASS" if approved == n and d["p99_us"] <= FIREWALL_TARGET_US else "FAIL"
     return d
 
 

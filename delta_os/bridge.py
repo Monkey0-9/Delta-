@@ -551,14 +551,12 @@ class DeltaBridge:
             return {"status": "DENIED",
                     "message": "unlock denied: invalid actor",
                     "safety_mode": getattr(self.term.safety, "mode", "UNKNOWN")}
-        # Role passes through to the REPL unlock gate (unknown or
-        # under-privileged roles are DENIED there and in the safety core);
-        # omitted role preserves legacy behavior.
-        cmd = f"/unlock {token} {actor} {reason}"
-        if role is not None:
-            cmd += f" --role {role}"
+        # Role passes through to the core unlock gate (unknown or
+        # under-privileged roles are DENIED there); call unlock directly
+        # instead of string-building a slash command (prevents flag injection).
         try:
-            out, _ = self.term.handle(cmd)
+            self.term.safety.unlock(actor=actor, reason=reason, token=token, role=role)
+            out = f"UNLOCKED by {actor} ({reason})"
         except Exception as exc:
             return {"status": "DENIED",
                     "message": f"unlock failed: {exc}",
@@ -1087,7 +1085,11 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
             ALL_SECURED_METHODS = AUTHENTICATED_READ | AUTHENTICATED_WRITE
 
             if method in ALL_SECURED_METHODS:
-                auth_token = params.get("token") or self.headers.get("Authorization", "").replace("Bearer ", "").strip()
+                auth_header = self.headers.get("Authorization", "").strip()
+                header_token = ""
+                if auth_header.lower().startswith("bearer "):
+                    header_token = auth_header[7:].strip()
+                auth_token = params.get("token") or header_token
                 expected_token = os.environ.get("DELTA_UNLOCK_TOKEN") or os.environ.get("DELTA_RPC_KEY")
                 client_ip = self.client_address[0] if hasattr(self, "client_address") and self.client_address else "127.0.0.1"
                 is_direct_loopback = client_ip in ("127.0.0.1", "::1", "localhost")
@@ -1096,8 +1098,9 @@ class _BridgeHTTPRequestHandler(BaseHTTPRequestHandler):
                 has_proxy = bool(self.headers.get("X-Forwarded-For") or self.headers.get("X-Real-IP"))
                 trusted_proxy = os.environ.get("DELTA_TRUSTED_PROXY") == "1"
 
+                require_auth_env = os.environ.get("DELTA_REQUIRE_RPC_AUTH", "").strip().lower()
                 require_auth = (
-                    bool(os.environ.get("DELTA_REQUIRE_RPC_AUTH"))
+                    require_auth_env not in ("", "0", "false", "no", "off")
                     or (not is_direct_loopback)
                     or (has_proxy and not trusted_proxy)
                 )

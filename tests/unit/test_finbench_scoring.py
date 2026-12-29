@@ -7,7 +7,7 @@ def test_missing_keyword_criteria_requires_exact_answer():
     benchmark = FINBench([BenchCase("arithmetic", "quant", "What is 2+2?", "4")])
     assert benchmark.run(lambda _: " 4 ")[0].passed
     for answer in ("unrelated", "", "5"):
-        score = benchmark.run(lambda _: answer)[0]
+        score = benchmark.run(lambda _, a=answer: a)[0]
         assert not score.passed
         assert score.evidence_score == 0
 

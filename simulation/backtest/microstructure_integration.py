@@ -296,7 +296,7 @@ class MicrostructureBacktester:
         # Process fills
         for fill_order_id, fill_price, fill_qty in fills:
             self._process_fill(
-                order_id=order_id,
+                order_id=fill_order_id,
                 fill_price=Decimal(str(fill_price)),
                 fill_quantity=Decimal(str(fill_qty)),
                 side=side

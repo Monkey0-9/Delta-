@@ -1252,10 +1252,33 @@ def session_cmd(
 def sentinel_cmd(
     action: str = typer.Argument("status", help="status|start|stop|tick"),
     max_dd: float = typer.Option(2.0, "--max-dd", help="Max daily drawdown limit % before circuit breaker"),
+    daemon: bool = typer.Option(False, "--daemon", help="Run sentinel continuously in foreground until stopped"),
 ) -> None:
     """24/7 Autonomous Portfolio Sentinel & Risk Circuit Breaker."""
+    import signal
+    import time
     from delta_os.repl import Terminal
     term = Terminal()
+    if daemon:
+        term._c_sentinel(["start"])
+        typer.echo("Sentinel daemon running (Ctrl+C or SIGTERM to stop).")
+        stop = {"flag": False}
+
+        def _handle_stop(_signum: int, _frame: object) -> None:
+            stop["flag"] = True
+
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                signal.signal(sig, _handle_stop)
+            except (ValueError, OSError):
+                pass
+        try:
+            while not stop["flag"]:
+                time.sleep(1.0)
+        finally:
+            if term.sentinel:
+                term.sentinel.stop()
+        return
     act = action.lower()
     if act in ("status", "start", "stop"):
         typer.echo(term.handle(f"/sentinel {act}")[0])
@@ -1983,7 +2006,7 @@ def pair_cmd(
 
 @app.command("serve")
 def serve_cmd(
-    hostname: str = typer.Option("127.0.0.1", "--hostname", "-h", help="Bind hostname for JSON-RPC server"),
+    hostname: str = typer.Option("127.0.0.1", "--hostname", help="Bind hostname for JSON-RPC server"),
     port: int = typer.Option(8765, "--port", "-p", help="Port for bridge server"),
     cors: str = typer.Option("http://127.0.0.1,http://localhost", "--cors", help="Allowed CORS origins (comma-separated)"),
     service: bool = typer.Option(False, "--service", help="Run managed under background daemon"),
@@ -2245,6 +2268,33 @@ def finmodel_cmd(
 
     typer.echo(f"Unknown finmodel action: {action}. Valid actions: analyze | verify | benchmark", err=True)
     raise typer.Exit(code=1)
+
+
+@app.command("model-research")
+def model_research(
+    input_path: Path = typer.Argument(..., exists=True, dir_okay=False, readable=True),
+    epochs: int = typer.Option(10, min=1, max=1000),
+    lookback: int = typer.Option(20, min=2, max=10000),
+    ollama_model: Optional[str] = typer.Option(None, help="Explicit local Ollama model; no download"),
+    ollama_url: str = typer.Option("http://127.0.0.1:11434"),
+) -> None:
+    """Run timestamped neural/NCM research and optional LLM reviews from a JSON input."""
+    import json
+    from finance_model.research_runtime import ResearchInput, run_research
+    from ai.gateway import ModelUnavailable
+
+    try:
+        data = ResearchInput.model_validate_json(input_path.read_text(encoding="utf-8"))
+        gateway = None
+        if ollama_model:
+            from ai.local_provider import ollama_gateway
+            gateway = ollama_gateway(ollama_model, base_url=ollama_url)
+        result = run_research(data, epochs=epochs, lookback=lookback, gateway=gateway)
+        typer.echo(json.dumps(result, indent=2, allow_nan=False))
+    except (ValueError, OSError, RuntimeError, ImportError, ModelUnavailable) as exc:
+        typer.echo(json.dumps({"status": "UNAVAILABLE", "error": str(exc),
+                               "execution_eligible": False}), err=True)
+        raise typer.Exit(code=1)
 
 
 def main() -> None:

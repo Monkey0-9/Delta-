@@ -353,7 +353,7 @@ class BenchmarkRunner:
     def run_full_benchmark(
         self,
         workload: BenchmarkWorkload,
-        implementations: list[str] = ['python']
+        implementations: Optional[list[str]] = None
     ) -> dict[str, dict[int, BenchmarkResult]]:
         """
         Run a complete benchmark across all workload sizes and implementations.
@@ -365,6 +365,8 @@ class BenchmarkRunner:
         Returns:
             Nested dict: {implementation: {workload_size: BenchmarkResult}}
         """
+        if implementations is None:
+            implementations = ['python']
         results = {}
         
         for implementation in implementations:

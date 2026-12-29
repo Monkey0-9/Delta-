@@ -6,6 +6,8 @@
 # ==========================================
 FROM rust:1.85-bookworm AS rust-builder
 
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+
 WORKDIR /build
 COPY Cargo.toml Cargo.lock ./
 COPY rust/ ./rust/
@@ -46,6 +48,7 @@ RUN pip install --no-cache-dir -r requirements.txt
 # Copy native shared libraries from rust builder to canonical target directory
 RUN mkdir -p /app/target/release
 COPY --from=rust-builder /build/target/release/libdelta_native.so /app/target/release/libdelta_native.so
+COPY --from=rust-builder /build/target/release/libdelta_py.so /app/target/release/libdelta_py.so
 COPY --from=rust-builder /build/target/release/delta-tui /usr/local/bin/delta-tui
 
 # Copy application source code (all institutional packages)
@@ -74,6 +77,20 @@ COPY market_data/ /app/market_data/
 COPY models/ /app/models/
 COPY trading/ /app/trading/
 COPY broker/ /app/broker/
+COPY brokers/ /app/brokers/
+COPY agent/ /app/agent/
+COPY benchmark/ /app/benchmark/
+COPY decision/ /app/decision/
+COPY delta_tui/ /app/delta_tui/
+COPY deployment/ /app/deployment/
+COPY memory/ /app/memory/
+COPY monitoring/ /app/monitoring/
+COPY portfolio/ /app/portfolio/
+COPY schemas/ /app/schemas/
+COPY scripts/ /app/scripts/
+COPY tools/ /app/tools/
+COPY validation/ /app/validation/
+COPY world_model/ /app/world_model/
 COPY delta_omega/ /app/delta_omega/
 COPY python/ /app/python/
 COPY delta_compat.py /app/delta_compat.py

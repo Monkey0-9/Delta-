@@ -16,17 +16,23 @@ class OllamaProvider(ModelProvider):
         self,
         base_url: str = "http://127.0.0.1:11434",
         timeout_s: float = 120.0,
+        context_size: int | None = None,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.timeout_s = timeout_s
+        self.context_size = context_size
 
     def generate(self, request: GenerationRequest) -> GenerationResult:
         payload = {
             "model": request.model,
             "messages": request.messages,
             "stream": False,
-            "options": {"temperature": request.temperature},
+            "options": {"temperature": request.temperature, "num_predict": request.max_tokens},
         }
+        if request.response_schema is not None:
+            payload["format"] = request.response_schema
+        if self.context_size is not None:
+            payload["options"]["num_ctx"] = self.context_size
 
         http_request = Request(
             f"{self.base_url}/api/chat",

@@ -40,8 +40,10 @@ class RiskEngine:
         self.return_history: Dict[str, List[float]] = {}
     
     def calculate_var(self, returns: List[float], 
-                     confidence_levels: List[float] = [0.95, 0.99]) -> VaRResult:
+                     confidence_levels: Optional[List[float]] = None) -> VaRResult:
         """Calculate parametric VaR and CVaR using historical simulation"""
+        if confidence_levels is None:
+            confidence_levels = [0.95, 0.99]
         if not returns or len(returns) < 2:
             raise ValueError("Insufficient return data")
         
@@ -76,8 +78,10 @@ class RiskEngine:
     
     def calculate_var_portfolio(self, returns_matrix: pd.DataFrame,
                                weights: np.ndarray,
-                               confidence_levels: List[float] = [0.95, 0.99]) -> VaRResult:
+                               confidence_levels: Optional[List[float]] = None) -> VaRResult:
         """Calculate portfolio VaR using covariance matrix"""
+        if confidence_levels is None:
+            confidence_levels = [0.95, 0.99]
         if returns_matrix.empty or len(weights) != len(returns_matrix.columns):
             raise ValueError("Invalid returns matrix or weights")
         

@@ -16,7 +16,6 @@ t1 = time.perf_counter()
 print(f"compute_features pandas: {(t1-t0)*1000:.1f} ms shape={feat.shape}")
 
 # portfolio ERC baseline
-import pandas as pd
 rets = pd.DataFrame(np.random.default_rng(0).normal(0, 0.01, (252, 10)))
 cov = rets.cov()
 t0 = time.perf_counter()

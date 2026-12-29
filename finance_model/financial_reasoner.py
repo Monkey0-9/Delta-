@@ -224,7 +224,7 @@ class FinancialMathVerifier:
                 vol = raw_vol if raw_vol <= 2.0 else raw_vol / 100.0
                 t_years = float(expiry_val)
                 claimed_price = float(price_m.group(1))
-                is_call = "call" in text.lower() or not ("put" in text.lower())
+                is_call = "call" in text.lower() or "put" not in text.lower()
 
                 rate = 0.05
                 if rate_m:

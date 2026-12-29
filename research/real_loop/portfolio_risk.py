@@ -177,13 +177,11 @@ def _hrp_weights(cov: pd.DataFrame) -> np.ndarray:
 
     bisect(items)
     tot = sum(alloc.values()) or 1.0
-    for i, k in enumerate(cov.columns):
-        w[i] = alloc[items.index(i) if i in items else 0] / tot if i < len(items) else 1 / len(cov)
     # map back: alloc keyed by position in items; rebuild properly
     w2 = np.zeros(len(cov))
-    for pos, leaf in enumerate(items):
+    for _pos, leaf in enumerate(items):
         w2[leaf] = alloc[leaf] / tot
-    _ = vols
+    _ = (w, vols)
     return w2 / (w2.sum() or 1.0)
 
 

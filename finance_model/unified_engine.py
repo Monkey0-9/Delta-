@@ -26,6 +26,9 @@ from typing import Any, Dict, Mapping, Optional, Sequence
 
 import numpy as np
 
+from ai.gateway import CanonicalGateway
+from finance_model.model_review import REVIEW_ROLES, review_evidence
+
 from data.news.sentiment_engine import AssetSentimentSnapshot, NewsSentimentEngine
 from data.news.trust import NewsItem
 from finance_model.authority import refuse_llm_order
@@ -74,6 +77,8 @@ class UnifiedFinancialReport:
     reasoning_thesis: Optional[str] = None
     math_verification: Optional[Dict[str, Any]] = None
     self_learning_status: Dict[str, Any] = field(default_factory=dict)
+    llm_reviews: Dict[str, Any] = field(default_factory=dict)
+    model_evidence: Dict[str, Any] = field(default_factory=dict)
     execution_eligible: bool = False
     provenance_badge: str = "UNIFIED_NEURAL_NCM_SELF_LEARNING"
 
@@ -90,6 +95,8 @@ class UnifiedFinancialEngine:
         device: str = "cpu",
         jump_penalty: float = 25.0,
         outcome_ledger_path: str | Path | None = None,
+        llm_gateway: CanonicalGateway | None = None,
+        review_roles: Sequence[str] = REVIEW_ROLES,
     ) -> None:
         self.lookback = int(lookback)
         self.epochs = int(epochs)
@@ -97,6 +104,10 @@ class UnifiedFinancialEngine:
         self.device = device
         self.jump_penalty = float(jump_penalty)
         self.execution_eligible: bool = False
+        self.llm_gateway = llm_gateway
+        self.review_roles = tuple(review_roles)
+        # Validate configuration without invoking a provider.
+        review_evidence(None, {}, roles=self.review_roles)
 
         # 1. All 5 Neural Sequence Architectures
         self.neural_models: dict[str, Any] = {
@@ -180,8 +191,11 @@ class UnifiedFinancialEngine:
         if not self._fitted:
             raise ValueError("UnifiedFinancialEngine must be fitted before predict_and_learn")
         arr = np.asarray(recent_closes, dtype=np.float64)
-        if len(arr) < self.lookback + 1:
-            raise ValueError("recent_closes must contain at least lookback + 1 observations")
+        if (arr.ndim != 1 or len(arr) < self.lookback + 1
+                or not np.isfinite(arr).all() or np.any(arr <= 0)):
+            raise ValueError("recent_closes must be finite positive 1D data with at least lookback + 1 observations")
+        if actual_next is not None and (not math.isfinite(actual_next) or actual_next <= 0):
+            raise ValueError("actual_next must be finite and positive")
 
         rets = np.diff(np.log(arr)).tolist()
         regime = self._classify_vol_regime(rets)
@@ -189,6 +203,8 @@ class UnifiedFinancialEngine:
         weights = self.learner.get_weights(regime)
 
         preds = {name: float(model.predict_next(arr)) for name, model in self.neural_models.items()}
+        if any(not math.isfinite(value) or value <= 0 for value in preds.values()):
+            raise ValueError("neural predictions must be finite and positive")
         ensemble_pred = sum(weights[name] * preds[name] for name in preds)
         last_px = float(arr[-1])
         exp_ret = (ensemble_pred - last_px) / max(last_px, 1e-9)
@@ -250,12 +266,16 @@ class UnifiedFinancialEngine:
         macro_context: str = "",
         metrics: Mapping[str, float] | None = None,
         as_of: datetime | None = None,
+        include_llm_reviews: bool = True,
     ) -> UnifiedFinancialReport:
         """Unified entrypoint for trading, investment, stock_analysis, market_news, derivatives_risk."""
         if mode not in VALID_MODES:
             raise ValueError(f"mode must be one of {VALID_MODES}")
         refuse_llm_order(f"{symbol} {macro_context}")
         as_of_dt = as_of or datetime.now(timezone.utc)
+        if as_of_dt.tzinfo is None or as_of_dt.utcoffset() is None:
+            raise ValueError("as_of must be timezone-aware")
+        as_of_dt = as_of_dt.astimezone(timezone.utc)
         as_of_iso = as_of_dt.isoformat()
 
         report = UnifiedFinancialReport(
@@ -306,7 +326,7 @@ class UnifiedFinancialEngine:
         # 2. PIT Market News Sentiment
         headlines: list[str] = []
         if news:
-            snap = self.analyze_news(symbol, news, as_of_dt)
+            scored, snap = self.news_engine.evaluate_articles(symbol, news, as_of_dt)
             report.news_sentiment = {
                 "aggregated_sentiment": snap.aggregated_sentiment,
                 "confidence": snap.confidence,
@@ -317,12 +337,12 @@ class UnifiedFinancialEngine:
                 "articles_quarantined": snap.articles_quarantined,
                 "provenance": snap.provenance,
             }
-            headlines = [item.headline for item in news if not getattr(item, "quarantined", False)]
+            headlines = [item.headline for item in scored if not item.quarantined]
 
         # 3. NCM Conditioning + Kernel-Verified Financial Reasoning
         quant_metrics = dict(metrics or {})
-        if report.jump_risk.get("elevated_tail_risk"):
-            quant_metrics.setdefault("vix", 32.0)
+        if any(not math.isfinite(value) for value in quant_metrics.values()):
+            raise ValueError("metrics must be finite")
         ncm_req = NCMGenerationRequest(
             symbol=symbol,
             macro_context=macro_context,
@@ -351,6 +371,29 @@ class UnifiedFinancialEngine:
             "discrepancies_rectified": reason_res.math_verification_report.discrepancies_rectified,
             "provenance": reason_res.math_verification_report.provenance,
         }
+        report.model_evidence = {
+            "context": {"symbol": symbol, "mode": mode, "as_of_utc": as_of_iso,
+                        "provenance": "CALLER_SUPPLIED_RESEARCH_INPUTS",
+                        "market_data_temporal_validation": "UNAVAILABLE",
+                        "production_validation": "UNAVAILABLE"},
+            "ncm": {"provenance": "NCM_EXPERIMENTAL", **report.ncm_conditioning},
+        }
+        if report.neural_predictions:
+            report.model_evidence["forecast"] = {
+                "provenance": "NEURAL_RESEARCH_ONLY",
+                "predictions": report.neural_predictions,
+                "weights": report.model_weights,
+                "ensemble_prediction": report.ensemble_prediction,
+                "expected_return_pct": report.expected_return_pct,
+            }
+            report.model_evidence["regime"] = report.regime_summary
+            report.model_evidence["jump_risk"] = report.jump_risk
+        if report.news_sentiment is not None:
+            report.model_evidence["news"] = report.news_sentiment
+        if include_llm_reviews:
+            report.llm_reviews = review_evidence(
+                self.llm_gateway, report.model_evidence, roles=self.review_roles,
+            )
         return report
 
 

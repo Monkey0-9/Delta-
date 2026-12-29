@@ -81,7 +81,7 @@ def run_certification(*, perf_budget_s: float = 30.0) -> dict:
         for _ in range(2):
             eng = ReplayEngine(clock=SimulationClock(t0))
             seen: list[int] = []
-            stats = eng.run(evts, lambda e: seen.append(e.sequence))
+            stats = eng.run(evts, lambda e, s=seen: s.append(e.sequence))
             outs.append((stats.events_processed, tuple(seen)))
         return outs[0] == outs[1] == (10, tuple(range(10)))
 

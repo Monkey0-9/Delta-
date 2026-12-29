@@ -52,7 +52,6 @@ _FINANCE_TERMS = frozenset(
         "interest",
         "rates",
         "yield",
-        "yield",
         "broker",
         "order",
         "orders",

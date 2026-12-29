@@ -109,6 +109,18 @@ def _tool_validate(symbol: str, days: int = 365) -> dict:
             "half_life": A.ic_decay_half_life(ics), "hac_t": A.newey_west_t(fwd.dropna())}
 
 
+def _tool_gp_alpha(symbols: list[str], days: int = 365, horizon: int = 5,
+                   generations: int = 6, population_size: int = 30,
+                   seed: int = 42) -> dict:
+    from research.gp_alpha import GPAlphaConfig, run_gp_discovery
+    cfg = GPAlphaConfig(
+        population_size=int(population_size),
+        generations=int(generations),
+        seed=int(seed),
+    )
+    return run_gp_discovery(list(symbols), days=int(days), horizon=int(horizon), config=cfg)
+
+
 class ResearchAgent:
     """Tool-using autonomous research loop with hard permission boundaries."""
 
@@ -135,6 +147,9 @@ class ResearchAgent:
         self.registry.register(name="statistical_validation",
                                description="IC/ICIR/HAC validation gates.",
                                function=_tool_validate, permissions=frozenset({R, A}))
+        self.registry.register(name="gp_alpha_search",
+                               description="Constrained GP alpha search with DSR/PBO/orthogonality gates.",
+                               function=_tool_gp_alpha, permissions=frozenset({R, A}))
 
     def call(self, name: str, task_id, **args) -> ToolResult:
         return self.registry.execute(ToolCall(name, dict(args), task_id), self.granted)
