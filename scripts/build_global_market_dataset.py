@@ -57,18 +57,31 @@ EXPANDED_GLOBAL_UNIVERSE: tuple[tuple[str, str, str, str], ...] = GLOBAL_UNIVERS
 )
 
 
+# Fixed research universe, not a historical constituent series. Explicitly
+# survivorship-biased and subject to provider availability/entitlements.
+US_PANEL_UNIVERSE = tuple((venue, ticker, ticker, "USD") for venue, tickers in (
+    ("NYSE", ("SPY","DIA","IWM","JPM","BAC","WFC","GS","MS","XOM","CVX","KO","PG",
+              "JNJ","UNH","WMT","HD","CAT","GE","IBM","DIS")),
+    ("NASDAQ", ("QQQ","AAPL","MSFT","NVDA","AMZN","GOOGL","META","AVGO","AMD","INTC",
+                "CSCO","ADBE","COST","PEP","NFLX","QCOM")),
+) for ticker in tickers)
+
+
 def build_global_dataset(
     output_path: Path,
     period: str = "3y",
     expanded: bool = False,
     start: str | None = None,
     end: str | None = None,
+    us_panel: bool = False,
 ) -> dict:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     summary: dict[str, dict] = {}
     rows: list[dict] = []
     source_version = getattr(yf, "__version__", "unknown")
-    universe = EXPANDED_GLOBAL_UNIVERSE if expanded else GLOBAL_UNIVERSE
+    if expanded and us_panel:
+        raise ValueError("Choose expanded global or US research panel, not both")
+    universe = US_PANEL_UNIVERSE if us_panel else (EXPANDED_GLOBAL_UNIVERSE if expanded else GLOBAL_UNIVERSE)
 
     for venue, instrument_id, ticker, currency in universe:
         cal = GlobalExchangeCalendar(venue)
@@ -207,6 +220,7 @@ def main() -> None:
     parser.add_argument("--output", type=Path, default=Path("artifacts/datasets/global_exchanges_pit.jsonl"))
     parser.add_argument("--period", default="3y")
     parser.add_argument("--expanded", action="store_true")
+    parser.add_argument("--us-panel", action="store_true", help="36 fixed US research instruments (survivorship-biased)")
     parser.add_argument("--start", help="Requested first date, YYYY-MM-DD; overrides period")
     parser.add_argument("--end", help="Exclusive end date, YYYY-MM-DD")
     args = parser.parse_args()
